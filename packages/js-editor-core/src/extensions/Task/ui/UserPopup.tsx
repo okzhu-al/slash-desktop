@@ -14,6 +14,7 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
     const [query, setQuery] = useState('');
     const [activeIndex, setActiveIndex] = useState(0);
     const inputRef = useRef<HTMLInputElement>(null);
+    const selectingRef = useRef(false);
     
     // Read team members from host app (injected via window global)
     const teamMembers: any[] = useMemo(() => {
@@ -31,6 +32,8 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
     }, [query, teamMembers]);
 
     const handleMemberSelect = (member: any) => {
+        if (selectingRef.current) return;
+        selectingRef.current = true;
         onSelect(member.username);
     };
 
@@ -69,36 +72,94 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
         if (event.key === 'ArrowDown') {
             event.preventDefault();
+            event.stopPropagation();
             setActiveIndex((prev) => Math.min(prev + 1, Math.max(filteredMembers.length - 1, 0)));
             return;
         }
         if (event.key === 'ArrowUp') {
             event.preventDefault();
+            event.stopPropagation();
             setActiveIndex((prev) => Math.max(prev - 1, 0));
             return;
         }
         if (event.key === 'Enter') {
             event.preventDefault();
+            event.stopPropagation();
             handleConfirmSelection();
             return;
         }
         if (event.key === 'Tab') {
             if (filteredMembers.length > 0) {
                 event.preventDefault();
+                event.stopPropagation();
                 handleConfirmSelection();
             }
             return;
         }
         if (event.key === 'Escape') {
             event.preventDefault();
+            event.stopPropagation();
             onClose();
         }
     };
+
+    useEffect(() => {
+        const handleDocumentKeyDown = (event: KeyboardEvent) => {
+            if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) return;
+
+            const target = event.target as HTMLElement | null;
+            const isInsidePopup = Boolean(target?.closest?.('.task-user-input-popup'));
+            const activeElement = document.activeElement as HTMLElement | null;
+            const activeIsPopupInput = activeElement === inputRef.current;
+            if (isInsidePopup || activeIsPopupInput) return;
+
+            const activeIsOtherEditable = Boolean(
+                activeElement
+                && activeElement !== document.body
+                && activeElement !== inputRef.current
+                && !activeElement.closest?.('.task-user-input-popup')
+                && (
+                    activeElement.tagName === 'INPUT'
+                    || activeElement.tagName === 'TEXTAREA'
+                )
+            );
+
+            if (activeIsOtherEditable) return;
+
+            event.preventDefault();
+            event.stopImmediatePropagation();
+
+            if (event.key === 'ArrowDown') {
+                setActiveIndex((prev) => Math.min(prev + 1, Math.max(filteredMembers.length - 1, 0)));
+                return;
+            }
+            if (event.key === 'ArrowUp') {
+                setActiveIndex((prev) => Math.max(prev - 1, 0));
+                return;
+            }
+            if (event.key === 'Enter' || event.key === 'Tab') {
+                if (filteredMembers.length > 0) handleConfirmSelection();
+                return;
+            }
+            if (event.key === 'Escape') {
+                onClose();
+            }
+        };
+
+        document.addEventListener('keydown', handleDocumentKeyDown, true);
+        return () => document.removeEventListener('keydown', handleDocumentKeyDown, true);
+    }, [activeIndex, filteredMembers, query, onClose]);
 
     if (!anchorEl && !anchorRect) return null;
 
     const stopEditorPointerCapture = (event: React.SyntheticEvent) => {
         event.stopPropagation();
+    };
+
+    const selectFromPointer = (event: React.SyntheticEvent, member: any) => {
+        event.preventDefault();
+        event.stopPropagation();
+        handleMemberSelect(member);
     };
 
     return createPortal(
@@ -113,9 +174,9 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
                 opacity: isReady ? 1 : 0,
                 pointerEvents: isReady ? 'auto' : 'none'
             }}
-            onPointerDownCapture={stopEditorPointerCapture}
-            onMouseDownCapture={stopEditorPointerCapture}
-            onClickCapture={stopEditorPointerCapture}
+            onPointerDown={stopEditorPointerCapture}
+            onMouseDown={stopEditorPointerCapture}
+            onClick={stopEditorPointerCapture}
         >
             <div className="task-metadata-backdrop" onClick={onClose} />
             <input
@@ -133,13 +194,12 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
                 <div className="task-member-list">
                     {filteredMembers.map((member: any, index: number) => (
                         <button
+                            type="button"
                             key={member.username}
                             className={`task-member-option${index === activeIndex ? ' is-active' : ''}`}
-                            onMouseDown={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                            }}
-                            onClick={() => handleMemberSelect(member)}
+                            onPointerDown={(event) => selectFromPointer(event, member)}
+                            onMouseDown={(event) => selectFromPointer(event, member)}
+                            onClick={(event) => selectFromPointer(event, member)}
                             onMouseEnter={() => setActiveIndex(index)}
                         >
                             <span className="task-member-avatar">

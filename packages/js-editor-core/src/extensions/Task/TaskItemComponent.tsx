@@ -175,6 +175,13 @@ const TaskItemComponentPropsReceiver: React.FC<NodeViewProps> = ({
                 return;
             }
 
+            if (
+                menuMode === 'user'
+                && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)
+            ) {
+                return;
+            }
+
             // Always allow Escape to close the menu
             if (e.key === 'Escape') {
                 e.preventDefault();
