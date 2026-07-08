@@ -9,7 +9,7 @@
 import { Node, mergeAttributes, InputRule } from '@tiptap/core';
 import { ReactNodeViewRenderer, NodeViewWrapper } from '@tiptap/react';
 import type { NodeViewProps } from '@tiptap/react';
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { UserPopup } from './ui/UserPopup';
 
 // React component for UserChip
@@ -17,6 +17,8 @@ const UserChipView: React.FC<NodeViewProps> = ({ node, updateAttributes, editor,
     const { username, isDraft } = node.attrs;
     const [showPopup, setShowPopup] = useState(isDraft === true);
     const [containerEl, setContainerEl] = useState<HTMLSpanElement | null>(null);
+    const popupQueryRef = useRef('');
+    const popupComposingRef = useRef(false);
     
 
 
@@ -89,7 +91,18 @@ const UserChipView: React.FC<NodeViewProps> = ({ node, updateAttributes, editor,
     useEffect(() => {
         if (!isDraft || !showPopup) return;
         const handler = (e: KeyboardEvent) => {
-            if (e.key === ' ' || e.key === 'Escape') {
+            if (e.isComposing || popupComposingRef.current) return;
+
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleClose();
+                return;
+            }
+            if (
+                e.key === ' '
+                && popupQueryRef.current.trim().length === 0
+            ) {
                 e.preventDefault();
                 e.stopPropagation();
                 handleClose();
@@ -133,6 +146,12 @@ const UserChipView: React.FC<NodeViewProps> = ({ node, updateAttributes, editor,
                     anchorEl={containerEl}
                     onSelect={handleSelect}
                     onClose={handleClose}
+                    onQueryChange={(query) => {
+                        popupQueryRef.current = query;
+                    }}
+                    onComposingChange={(isComposing) => {
+                        popupComposingRef.current = isComposing;
+                    }}
                 />
             )}
         </NodeViewWrapper>

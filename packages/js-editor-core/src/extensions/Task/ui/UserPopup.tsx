@@ -7,14 +7,24 @@ export interface UserPopupProps {
     anchorRect?: DOMRect | null;
     onSelect: (username: string) => void;
     onClose: () => void;
+    onQueryChange?: (query: string) => void;
+    onComposingChange?: (isComposing: boolean) => void;
 }
 
-export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSelect, onClose }) => {
+export const UserPopup: React.FC<UserPopupProps> = ({
+    anchorEl,
+    anchorRect,
+    onSelect,
+    onClose,
+    onQueryChange,
+    onComposingChange,
+}) => {
     const { position, popupPositionRef, isReady } = usePopupPosition(anchorEl, anchorRect);
     const [query, setQuery] = useState('');
     const [activeIndex, setActiveIndex] = useState(0);
     const inputRef = useRef<HTMLInputElement>(null);
     const selectingRef = useRef(false);
+    const isComposingRef = useRef(false);
     
     // Read team members from host app (injected via window global)
     const teamMembers: any[] = useMemo(() => {
@@ -53,6 +63,18 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
         setActiveIndex(0);
     }, [query]);
 
+    useEffect(() => {
+        return () => {
+            isComposingRef.current = false;
+            onComposingChange?.(false);
+        };
+    }, [onComposingChange]);
+
+    const updateQuery = (nextQuery: string) => {
+        setQuery(nextQuery);
+        onQueryChange?.(nextQuery);
+    };
+
     const handleConfirmSelection = () => {
         if (filteredMembers.length === 0) return;
 
@@ -70,6 +92,8 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
     };
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (event.nativeEvent.isComposing || isComposingRef.current) return;
+
         if (event.key === 'ArrowDown') {
             event.preventDefault();
             event.stopPropagation();
@@ -105,6 +129,7 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
 
     useEffect(() => {
         const handleDocumentKeyDown = (event: KeyboardEvent) => {
+            if (event.isComposing || isComposingRef.current) return;
             if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) return;
 
             const target = event.target as HTMLElement | null;
@@ -183,12 +208,21 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
                 ref={inputRef}
                 className="task-user-input"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => updateQuery(event.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Search member or press Enter"
                 onPointerDown={stopEditorPointerCapture}
                 onMouseDown={stopEditorPointerCapture}
                 onClick={stopEditorPointerCapture}
+                onCompositionStart={() => {
+                    isComposingRef.current = true;
+                    onComposingChange?.(true);
+                }}
+                onCompositionEnd={(event) => {
+                    isComposingRef.current = false;
+                    onComposingChange?.(false);
+                    updateQuery(event.currentTarget.value);
+                }}
             />
             {filteredMembers.length > 0 ? (
                 <div className="task-member-list">

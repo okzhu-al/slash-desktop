@@ -1,13 +1,13 @@
-## v0.1.6-beta.2
+## v0.1.6-beta.3
 
 #### 中文
 
 ##### Bug 修复
 
-- 修复任务中 `@` 指派人员时，成员列表可以筛选但无法点击或按 Enter 选择的问题。
+- 修复任务中 `@` 指派人员时，中文输入法使用空格选字会误取消人员选择器的问题。
 
 #### English
 
 ##### Bug Fixes
 
-- Fixed task assignee `@` picker results being filterable but not selectable by click or Enter.
+- Fixed the task assignee `@` picker closing unexpectedly when using Space to select Chinese IME candidates.
