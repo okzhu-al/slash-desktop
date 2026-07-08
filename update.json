@@ -1,15 +1,15 @@
 {
-  "version": "0.1.5-beta.4",
-  "notes": "#### \u4e2d\u6587\n\n##### Bug \u4fee\u590d\n\n- \u4fee\u590d\u56e2\u961f\u7b14\u8bb0\u6062\u590d\u540e\uff0c\u53ef\u80fd\u88ab\u4e2a\u4eba\u7a7a\u95f4\u4e2d\u7684\u65e7\u5220\u9664\u8bb0\u5f55\u53cd\u590d\u5220\u9664\u4e0e\u6062\u590d\u7684\u95ee\u9898\u3002\n\n#### English\n\n##### Bug Fixes\n\n- Fixed team notes repeatedly disappearing and reappearing after restore due to stale personal-space deletion records.",
-  "pub_date": "2026-06-29T08:10:30Z",
+  "version": "0.1.6-beta.1",
+  "notes": "#### \u4e2d\u6587\n\n##### Bug \u4fee\u590d\n\n- \u4fee\u590d\u4efb\u52a1\u4e2d `@` \u6307\u6d3e\u4eba\u5458\u65f6\uff0c\u641c\u7d22\u8f93\u5165\u6846\u65e0\u6cd5\u7a33\u5b9a\u805a\u7126\u3001\u70b9\u51fb\u540e\u4f1a\u8df3\u56de\u6b63\u6587\u7f16\u8f91\u533a\u7684\u95ee\u9898\u3002\n- \u4fee\u590d\u90e8\u5206\u56e2\u961f\u6587\u6863\u5728\u534f\u4f5c\u5386\u53f2\u4e2d\u70b9\u51fb\u201c\u5168\u90e8\u6807\u4e3a\u5df2\u8bfb\u201d\u540e\uff0c\u672a\u8bfb\u7ea2\u70b9\u53ef\u80fd\u5728\u540c\u6b65\u5237\u65b0\u540e\u91cd\u65b0\u51fa\u73b0\u7684\u95ee\u9898\u3002\n\n##### \u4f53\u9a8c\u4f18\u5316\n\n- \u4f18\u5316\u76ee\u5f55\u7ba1\u7406\u9875\u7684\u76ee\u5f55\u4efb\u52a1\u770b\u677f\uff0c\u4efb\u52a1\u8f83\u591a\u65f6\u9ed8\u8ba4\u6298\u53e0\u5c55\u793a\uff0c\u5e76\u53ef\u5c55\u5f00\u6216\u6536\u8d77\u66f4\u591a\u4efb\u52a1\u3002\n\n#### English\n\n##### Bug Fixes\n\n- Fixed task assignee `@` search input losing focus or jumping back to the note editor.\n- Fixed unread collaboration red dots sometimes reappearing after using \u201cmark all as read\u201d in collaboration history.\n\n##### Improvements\n\n- Improved the folder task board with collapsible task lists when a folder contains many tasks.",
+  "pub_date": "2026-07-08T05:18:29Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVVRvd2crSFRKbnByRldTcGV0VFZJbkJkTHVMVmIxcVNCNjNuckVYcU1TdUdyaUQrUUZoRTgrdVROWm5GeXJDSmZiQzYvdjRsQzF4TGF1bmM5NnZZamJQdldFd0ZBUVEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzgyNzIxNTM2CWZpbGU6U2xhc2guYXBwLnRhci5negpvaDFSRFh3M29Semp2UVppZUM1WTZSU0lIRElMYmxUZmlVeVBPaHVLVUJ6WXllc0ZiTGNtamJWSkFnQUcrTlY2UDhwTmRRWUZPMmhjam5sTGtNZU9EZz09Cg==",
-      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.1.5-beta.4/Slash.app.tar.gz"
+      "signature": "__PENDING_SIGNATURE__",
+      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.1.6-beta.1/Slash.app.tar.gz"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVVRvd2crSFRKbm11aWpWdE9JVC92ZmJFNmhySkJUSDZxUW9jVGxDVjhjdW1aMnJrQVc5ZWk1amFrQUxXMElUTjd5Tng5SkRHanNJMzBadXA4cFE2TDVlM3BRcmVnU2dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzgyNzIxNzk2CWZpbGU6U2xhc2hfMC4xLjUtYmV0YS40X3g2NC1zZXR1cC5leGUKajhuMFJabDYwMWpuUHQwSGpBWmZtNkVQdStpUHRrZUg4YnVNUnY2TG1pb0ozTW1RMnhYRldNWEE3a0RJZVhqeCtkN3JuTGsydHFhY0ZZNkJwWGRoQ1E9PQo=",
-      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.1.5-beta.4/Slash_0.1.5-beta.4_x64-setup.exe"
+      "signature": "__PENDING_SIGNATURE__",
+      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.1.6-beta.1/Slash_0.1.6-beta.1_x64-setup.exe"
     }
   }
 }

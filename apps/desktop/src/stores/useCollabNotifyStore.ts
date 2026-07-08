@@ -32,17 +32,81 @@ function unreadKey(input: { file_path: string; file_id?: string | null; director
     return input.file_path;
 }
 
+function unreadEntryKey(entry: UnreadFileEntry): string {
+    if (entry.fileId) return `file:${entry.fileId}`;
+    if (entry.directoryId && !entry.filePath.endsWith('.md')) return `dir:${entry.directoryId}`;
+    return entry.filePath;
+}
+
+function normalizeUnreadPath(path: string): string {
+    return path
+        .replace(/\\/g, '/')
+        .replace(/^__team__\//, '')
+        .replace(/^\/|^\.\//g, '')
+        .toLowerCase();
+}
+
+function pathsMatch(left: string, right: string): boolean {
+    const a = normalizeUnreadPath(left);
+    const b = normalizeUnreadPath(right);
+    return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
 function findEntryByPath(map: Map<string, UnreadFileEntry>, path: string): [string, UnreadFileEntry] | undefined {
     const direct = map.get(path);
     if (direct) return [path, direct];
     for (const pair of map) {
-        if (pair[1].filePath === path) return pair;
+        if (pathsMatch(pair[1].filePath, path)) return pair;
+    }
+    return undefined;
+}
+
+function findEntryByIdentity(map: Map<string, UnreadFileEntry>, entry: UnreadFileEntry): [string, UnreadFileEntry] | undefined {
+    const key = unreadEntryKey(entry);
+    const direct = map.get(key);
+    if (direct) return [key, direct];
+    for (const pair of map) {
+        if (entry.fileId && pair[1].fileId === entry.fileId) return pair;
+        if (entry.directoryId && pair[1].directoryId === entry.directoryId) return pair;
+        if (pathsMatch(pair[1].filePath, entry.filePath)) return pair;
     }
     return undefined;
 }
 
 function isEntryUnderPath(entry: UnreadFileEntry, path: string): boolean {
-    return entry.filePath === path || entry.filePath.startsWith(path + '/');
+    const entryPath = normalizeUnreadPath(entry.filePath);
+    const parentPath = normalizeUnreadPath(path);
+    return entryPath === parentPath || entryPath.startsWith(parentPath + '/');
+}
+
+const readSeqFloor = new Map<string, number>();
+
+function readFloorKeys(input: { filePath: string; fileId?: string | null; directoryId?: string | null }): string[] {
+    const keys = new Set<string>();
+    if (input.fileId) keys.add(`file:${input.fileId}`);
+    if (input.directoryId && !input.filePath.endsWith('.md')) keys.add(`dir:${input.directoryId}`);
+    keys.add(input.filePath);
+    keys.add(normalizeUnreadPath(input.filePath));
+    return [...keys];
+}
+
+function rememberReadFloor(entry: UnreadFileEntry, readSeq: number): void {
+    if (readSeq <= 0) return;
+    for (const key of readFloorKeys(entry)) {
+        readSeqFloor.set(key, Math.max(readSeqFloor.get(key) ?? 0, readSeq));
+    }
+}
+
+function getReadFloor(input: { file_path: string; file_id?: string | null; directory_id?: string | null }): number {
+    let floor = 0;
+    for (const key of readFloorKeys({
+        filePath: input.file_path,
+        fileId: input.file_id,
+        directoryId: input.directory_id,
+    })) {
+        floor = Math.max(floor, readSeqFloor.get(key) ?? 0);
+    }
+    return floor;
 }
 
 interface CollabNotifyState {
@@ -65,7 +129,7 @@ interface CollabNotifyState {
     /** 登录后从 GET /api/collab/unread 全量重建红点 */
     refreshUnread: (vaultId: string) => Promise<void>;
     /** 用户打开协作历史 Tab → 消红 + 写服务端已读游标 */
-    markRead: (path: string, vaultId: string) => Promise<void>;
+    markRead: (path: string, vaultId: string, entry?: UnreadFileEntry) => Promise<void>;
     /** 用户主动点开带有 NEW 徽章的目录 → 消红胶囊 + 并行清理该层级下所有散户小红点 */
     markFolderRead: (path: string, vaultId: string) => Promise<void>;
     /** 用户主动点开/展开新入队的团队目录 → 仅消除 NEW 蓝圈徽章，严格保留内部独立触发的小红点 */
@@ -92,10 +156,12 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
             const nextFiles = new Map(state.unreadFiles);
             const nextFolders = new Map(state.unreadFolders);
             for (const ev of events) {
+                if (ev.seq <= getReadFloor(ev)) continue;
                 const isFolder = !ev.file_path.endsWith('.md');
                 const targetMap = isFolder ? nextFolders : nextFiles;
                 const key = unreadKey(ev);
                 const existing = targetMap.get(key);
+                if (existing && ev.seq <= existing.latestSeq) continue;
                 const evTs = new Date(ev.created_at).getTime();
                 targetMap.set(key, {
                     filePath: ev.file_path,
@@ -121,6 +187,7 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
                 const nextFolders = new Map<string, UnreadFileEntry>();
                 const fallbackTime = Date.now();
                 for (const item of unreadList) {
+                    if (item.latest_seq <= getReadFloor(item)) continue;
                     const isFolder = !item.file_path.endsWith('.md');
                     const targetMap = isFolder ? nextFolders : nextFiles;
                     targetMap.set(unreadKey(item), {
@@ -137,12 +204,15 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
         } catch { /* 静默忽略，红点为空态 */ }
     },
 
-    markRead: async (path, vaultId) => {
-        const found = findEntryByPath(get().unreadFiles, path);
+    markRead: async (path, vaultId, targetEntry) => {
+        const found = targetEntry
+            ? findEntryByIdentity(get().unreadFiles, targetEntry) ?? [unreadEntryKey(targetEntry), targetEntry] as [string, UnreadFileEntry]
+            : findEntryByPath(get().unreadFiles, path);
         if (!found) return;
 
         const [key, entry] = found;
         const latestSeq = entry.latestSeq;
+        rememberReadFloor(entry, latestSeq);
 
         set((state) => {
             const next = new Map(state.unreadFiles);
@@ -173,6 +243,7 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
         const key = found?.[0] ?? path;
         const entry = found?.[1];
         const latestSeq = entry?.latestSeq ?? 0;
+        if (entry) rememberReadFloor(entry, latestSeq);
 
         set((state) => {
             const nextF = new Map(state.unreadFolders);
@@ -183,10 +254,16 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
 
             // 清理子项（彻底解决透出短效红点残影）
             for (const [childKey, childEntry] of nextF) {
-                if (isEntryUnderPath(childEntry, path)) nextF.delete(childKey);
+                if (isEntryUnderPath(childEntry, path)) {
+                    rememberReadFloor(childEntry, childEntry.latestSeq);
+                    nextF.delete(childKey);
+                }
             }
             for (const [childKey, childEntry] of nextFiles) {
-                if (isEntryUnderPath(childEntry, path)) nextFiles.delete(childKey);
+                if (isEntryUnderPath(childEntry, path)) {
+                    rememberReadFloor(childEntry, childEntry.latestSeq);
+                    nextFiles.delete(childKey);
+                }
             }
 
             return {
@@ -213,6 +290,7 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
         const entry = found?.[1];
         if (!entry) return; // 防止重复请求
         const latestSeq = entry.latestSeq ?? 0;
+        rememberReadFloor(entry, latestSeq);
 
         set((state) => {
             const nextF = new Map(state.unreadFolders);
@@ -281,6 +359,12 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
 
     clearAllUnread: async (vaultId) => {
         const { unreadFiles, unreadFolders } = get();
+        for (const [, entry] of unreadFiles) {
+            rememberReadFloor(entry, entry.latestSeq);
+        }
+        for (const [, entry] of unreadFolders) {
+            rememberReadFloor(entry, entry.latestSeq);
+        }
         // 乐观更新：立刻清空前端状态
         set({ unreadFiles: new Map(), unreadFolders: new Map() });
 
@@ -305,6 +389,7 @@ export const useCollabNotifyStore = create<CollabNotifyState>((set, get) => ({
                 }
             }
             await Promise.all(promises);
+            await get().refreshUnread(vaultId);
         } catch { /* 静默忽略，前端已清 */ }
     },
 }));

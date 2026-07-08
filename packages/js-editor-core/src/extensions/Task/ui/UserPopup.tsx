@@ -35,7 +35,15 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
     };
 
     useEffect(() => {
-        inputRef.current?.focus();
+        const focusInput = () => {
+            inputRef.current?.focus({ preventScroll: true });
+        };
+        const rafId = window.requestAnimationFrame(focusInput);
+        const timeoutId = window.setTimeout(focusInput, 0);
+        return () => {
+            window.cancelAnimationFrame(rafId);
+            window.clearTimeout(timeoutId);
+        };
     }, []);
 
     useEffect(() => {
@@ -89,6 +97,10 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
 
     if (!anchorEl && !anchorRect) return null;
 
+    const stopEditorPointerCapture = (event: React.SyntheticEvent) => {
+        event.stopPropagation();
+    };
+
     return createPortal(
         <div
             ref={popupPositionRef}
@@ -101,7 +113,9 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
                 opacity: isReady ? 1 : 0,
                 pointerEvents: isReady ? 'auto' : 'none'
             }}
-            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDownCapture={stopEditorPointerCapture}
+            onMouseDownCapture={stopEditorPointerCapture}
+            onClickCapture={stopEditorPointerCapture}
         >
             <div className="task-metadata-backdrop" onClick={onClose} />
             <input
@@ -111,7 +125,9 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Search member or press Enter"
-                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={stopEditorPointerCapture}
+                onMouseDown={stopEditorPointerCapture}
+                onClick={stopEditorPointerCapture}
             />
             {filteredMembers.length > 0 ? (
                 <div className="task-member-list">
@@ -119,6 +135,10 @@ export const UserPopup: React.FC<UserPopupProps> = ({ anchorEl, anchorRect, onSe
                         <button
                             key={member.username}
                             className={`task-member-option${index === activeIndex ? ' is-active' : ''}`}
+                            onMouseDown={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                            }}
                             onClick={() => handleMemberSelect(member)}
                             onMouseEnter={() => setActiveIndex(index)}
                         >

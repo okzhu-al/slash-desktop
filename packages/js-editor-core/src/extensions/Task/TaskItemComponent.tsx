@@ -168,6 +168,13 @@ const TaskItemComponentPropsReceiver: React.FC<NodeViewProps> = ({
 
         // Intercept global keyboard events during menu modes
         const blockEditorKeys = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            const isUserPopupInput = menuMode === 'user'
+                && target?.closest?.('.task-user-input-popup');
+            if (isUserPopupInput) {
+                return;
+            }
+
             // Always allow Escape to close the menu
             if (e.key === 'Escape') {
                 e.preventDefault();

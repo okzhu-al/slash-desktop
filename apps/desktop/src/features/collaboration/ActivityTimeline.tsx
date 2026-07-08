@@ -1030,8 +1030,9 @@ export function ActivityTimeline({ notePath, docStatus: _docStatus = 'solo', vau
         const allClicked = hasUnread && activeUnreadEvents.every((ev: RawEvent) => clickedTs.has(ev.ts));
 
         const teamVaultId = useSessionStore.getState().teamVaultId ?? '';
-        const hasGlobalRedDot = Boolean(currentUnreadTarget);
-        const matchedPath = currentUnreadTarget?.path ?? relPath;
+        const target = currentUnreadTarget;
+        const hasGlobalRedDot = Boolean(target);
+        const matchedPath = target?.path ?? relPath;
 
         if (hasGlobalRedDot) {
             // Only explicit user consumption should clear a file red dot.
@@ -1039,7 +1040,7 @@ export function ActivityTimeline({ notePath, docStatus: _docStatus = 'solo', vau
             // "!hasUnread" as read would optimistically clear unrelated red dots until the
             // next server refresh brings them back.
             if (allClicked && clickedTs.size > 0) {
-                void markRead(matchedPath, teamVaultId);
+                void markRead(matchedPath, teamVaultId, target?.entry);
                 setLastRead(matchedPath, Date.now());
                 if (matchedPath !== relPath) setLastRead(relPath, Date.now());
             }
@@ -1138,7 +1139,7 @@ export function ActivityTimeline({ notePath, docStatus: _docStatus = 'solo', vau
         if (!teamVaultId || !relPath) return;
 
         if (currentUnreadTarget) {
-            void markRead(currentUnreadTarget.path, teamVaultId);
+            void markRead(currentUnreadTarget.path, teamVaultId, currentUnreadTarget.entry);
             setLastRead(currentUnreadTarget.path, Date.now());
             if (currentUnreadTarget.path !== relPath) setLastRead(relPath, Date.now());
         }
@@ -1158,7 +1159,7 @@ export function ActivityTimeline({ notePath, docStatus: _docStatus = 'solo', vau
                             onClick={() => {
                                 const vaultId = useSessionStore.getState().teamVaultId ?? '';
                                 if (!vaultId) return;
-                                void markRead(currentUnreadTarget.path, vaultId);
+                                void markRead(currentUnreadTarget.path, vaultId, currentUnreadTarget.entry);
                                 setLastRead(currentUnreadTarget.path, Date.now());
                                 if (currentUnreadTarget.path !== relPath) {
                                     setLastRead(relPath, Date.now());
