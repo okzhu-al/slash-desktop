@@ -275,7 +275,8 @@ jobs:
           export PATH="$SYS_BIN_DIR:$USER_BIN_DIR:$PATH"
           
           echo "🚀 Running dmgbuild to package premium DMG..."
-          dmgbuild -s scripts/dmgbuild_settings.py \
+          sed "s/format = 'UDBZ'/format = 'UDZO'/" scripts/dmgbuild_settings.py > "$RUNNER_TEMP/dmgbuild_settings.py"
+          dmgbuild -s "$RUNNER_TEMP/dmgbuild_settings.py" \
             -D app_path="$APP_PATH" \
             -D background_path="apps/desktop/src-tauri/icons/dmg-background.png" \
             "Slash" \
