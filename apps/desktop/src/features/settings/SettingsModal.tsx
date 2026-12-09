@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { X, Bot, ShieldAlert } from "lucide-react";
+import { X, Bot } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/shared/utils/cn";
 import { vaultService, VaultInfo } from "@/core/vault/VaultService";
@@ -35,19 +35,6 @@ type Tab = "about" | "general" | "ai" | "vaults" | "shortcuts" | "maintenance" |
 export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaultPath }: SettingsModalProps) => {
     const { t } = useTranslation();
     const [activeTab, setActiveTab] = useState<Tab>(initialTab || "general");
-    const [closeBlocked, setCloseBlocked] = useState(false);
-    const [pinWarning, setPinWarning] = useState(false);
-
-    const handleClose = () => {
-        if (closeBlocked) {
-            setPinWarning(true);
-            setActiveTab('sync');
-            setTimeout(() => setPinWarning(false), 3000);
-            return;
-        }
-        onClose();
-    };
-
     // 当 initialTab 变化时（如从 AI 按钮打开）自动切换
     useEffect(() => {
         if (isOpen && initialTab) {
@@ -105,13 +92,16 @@ export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaul
     useEffect(() => {
         if (isOpen) {
             setActiveTab(initialTab || "about");
-            loadVaults();
             import('@tauri-apps/api/app').then(({ getVersion }) => {
                 getVersion().then(setAppVersion);
             });
             aiActions.loadProviderConfig();
         }
     }, [isOpen]);
+
+    useEffect(() => {
+        if (isOpen) loadVaults();
+    }, [isOpen, vaultPath, activeTab]);
 
     if (!isOpen) return null;
 
@@ -124,14 +114,14 @@ export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaul
         { id: "vaults", label: t("settings.vaults") || "Vaults" },
         { id: "shortcuts", label: t("settings.shortcuts") || "Shortcuts" },
         { id: "maintenance", label: t("settings.maintenance") || "Maintenance" },
-        { id: "sync", label: t("settings.sync") || "Sync" },
+        { id: "sync", label: t("settings.sync_services") },
     ];
 
     // ── Render ────────────────────────────────────────
 
     return (
         <div className="fixed inset-0 z-100 flex items-center justify-center bg-zinc-50/10 transition-opacity"
-            onClick={handleClose}
+            onClick={onClose}
         >
             <div
                 onClick={(e) => e.stopPropagation()}
@@ -140,14 +130,8 @@ export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaul
                 <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-100 dark:border-zinc-800">
                     <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{t("settings.title")}</h2>
                     <div className="flex items-center gap-2">
-                        {pinWarning && (
-                            <span className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400 animate-pulse">
-                                <ShieldAlert size={14} />
-                                {t('settings.pin_required', '请先设置 PIN 码')}
-                            </span>
-                        )}
                         <button
-                            onClick={handleClose}
+                            onClick={onClose}
                             className="p-1 rounded-md text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                         >
                             <X size={20} />
@@ -194,6 +178,7 @@ export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaul
                         )}
 
                         {activeTab === "vaults" && (
+                            <>
                             <VaultsTab
                                 vaults={vaults}
                                 currentVault={currentVault}
@@ -202,6 +187,8 @@ export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaul
                                 handleSwitchVault={handleSwitchVault}
                                 handleRemoveVault={handleRemoveVault}
                             />
+
+                            </>
                         )}
 
                         {activeTab === "shortcuts" && <ShortcutsTab />}
@@ -209,7 +196,7 @@ export const SettingsModal = ({ isOpen, onClose, onSwitchVault, initialTab, vaul
                         {activeTab === "maintenance" && <MaintenanceTab />}
 
                         {activeTab === "sync" && (
-                            <SyncTab vaultPath={vaultPath || currentVault || undefined} onBlockClose={setCloseBlocked} />
+                            <SyncTab vaultPath={vaultPath || currentVault || undefined} />
                         )}
 
 

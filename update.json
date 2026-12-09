@@ -1,15 +1,15 @@
 {
-  "version": "0.1.6-beta.3",
-  "notes": "#### 中文\n\n##### Bug 修复\n\n- 修复任务中 `@` 指派人员时，中文输入法使用空格选字会误取消人员选择器的问题。\n\n#### English\n\n##### Bug Fixes\n\n- Fixed the task assignee `@` picker closing unexpectedly when using Space to select Chinese IME candidates.",
-  "pub_date": "2026-07-08T09:10:36Z",
+  "version": "0.2.0-rc.5",
+  "notes": "#### \u4e2d\u6587\n\n- \u5347\u7ea7\u524d\u8bf7\u5907\u4efd\u672c\u5730\u4ed3\u5e93\u3002\u9996\u6b21\u6253\u5f00\u65e7\u6df7\u5408\u4ed3\u5e93\u65f6\uff0c\u53ef\u6838\u5bf9\u4e2a\u4eba\u4e0e\u56e2\u961f\u6e05\u5355\uff0c\u5b8c\u6210\u5206\u5e93\u540e\u624b\u52a8\u5207\u6362\u4ed3\u5e93\u3002\n- \u4e2a\u4eba\u4ed3\u5e93\u652f\u6301\u575a\u679c\u4e91\u540c\u6b65\u3002\u56e2\u961f\u4ed3\u5e93\u53ef\u91cd\u8fde\u539f Slash Server\uff0c\u8bf7\u5148\u5347\u7ea7\u56e2\u961f\u670d\u52a1\u5668\u3002\n- \u8fc1\u79fb\u65f6\u53ef\u9009\u62e9\u6e05\u7406\u670d\u52a1\u5668\u4e2d\u7248\u672c\u4e00\u81f4\u7684\u5386\u53f2\u4e2a\u4eba\u7b14\u8bb0\uff0c\u9ed8\u8ba4\u5173\u95ed\u3002\u4fee\u6b63\u6e05\u7406\u9009\u9879\u7684\u5bf9\u9f50\uff0c\u5e38\u89c4\u8fd0\u7ef4\u9875\u4e0d\u518d\u663e\u793a\u6d4b\u8bd5\u671f\u8865\u6e05\u7406\u5165\u53e3\u3002\n\n#### English\n\n- Back up your vault before upgrading. Review the personal and team lists when opening a legacy mixed vault, then switch between the two vaults manually.\n- Personal vaults support Nutstore sync. Team vaults can reconnect to their original Slash Server after the server is upgraded.\n- During migration you can remove matching legacy personal notes from the server. This is off by default. The checkbox alignment has been fixed and the testing-only cleanup control is hidden in ordinary maintenance settings.",
+  "pub_date": "2026-12-09T08:14:14Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVVRvd2crSFRKbm02WEpLbXhNNUdoQjg1enpvNUFvdk1NZzhoRDQ0U0xndVVaWUh4NFFxN2pNZGhPQzFwNXJZRE9VSXRpL2NwN1Rqdm5mS3BBOXFRNllWQnUvZUdQZ2dnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzgzNTAyNTI2CWZpbGU6U2xhc2guYXBwLnRhci5negpzSGl3b0JoRG5PbTNhcHNhZE5XNklqdldRLzR2ZERMSjUxYlcwNzNzVHdkTmduUTRoQzBzTGJYUFVGdlZKWHcrRmxWUEZIWmNvR0diSjFJRURUWUdDUT09Cg==",
-      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.1.6-beta.3/Slash.app.tar.gz"
+      "signature": "__PENDING_SIGNATURE__",
+      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.2.0-rc.5/Slash.app.tar.gz"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVVRvd2crSFRKbmwrZTZ4Y2hPM0tpWkxwbGcrNDFtSkRreEhXakFYNlhncTR5N2JaOTk5REo5MEtxK1M2cU9SQXZFZklOK0QrWnVXYzM5WGFHVWhuaDJYUncvUVN3RndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzgzNTAyODgyCWZpbGU6U2xhc2hfMC4xLjYtYmV0YS4zX3g2NC1zZXR1cC5leGUKTmNhM1JBb2pxdyt0QTROU2dzbjFrU0hDdDNrU0EwR3FrVEZEL0ZxMGJBWkYwTEhwVUVQN3RwbzU1dlFQYUl0Z3kvdE5ueCtCOG41V29kUmRBckFCQXc9PQo=",
-      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.1.6-beta.3/Slash_0.1.6-beta.3_x64-setup.exe"
+      "signature": "__PENDING_SIGNATURE__",
+      "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.2.0-rc.5/Slash_0.2.0-rc.5_x64-setup.exe"
     }
   }
 }

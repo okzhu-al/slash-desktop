@@ -1,3 +1,6 @@
+import { useFileSystemStore } from '@/core/fs/store';
+import { organizationDestination } from '@/core/vault/serverRequests';
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * SnapshotService — 版本快照 API 封装
  * Phase 3.1: 替代 PRService，提供版本列表/查看/回退
@@ -49,65 +52,33 @@ export async function calculateSnapshotHash(content: string): Promise<string> {
         .slice(0, 16);
 }
 
-const PARA_TEAM_TO_PERSONAL: Record<string, string> = {
-    '01_PROJECTS': '01_Projects',
-    '02_AREAS': '02_Areas',
-    '03_RESOURCE': '03_Resources',
-    '04_ARCHIVE': '04_Archives',
-};
-
 function joinVaultPath(vaultRoot: string, relPath: string): string {
     return `${vaultRoot.replace(/\/$/, '')}/${relPath.replace(/^\/+/, '')}`;
 }
 
 async function resolveTeamNoteCandidates(teamNotePath: string): Promise<string[]> {
-    const vaultRoot = (window as any).__slashVaultPath || '';
-    if (!vaultRoot) return [];
-
+    const root = useFileSystemStore.getState().root?.path;
+    if (!root) return [];
+    const destination = organizationDestination(root);
     const parsed = parseTeamNoteId(teamNotePath);
-    let teamPath = parsed.filePath?.replace(/\\/g, '/') ?? '';
-    if (!teamPath && parsed.fileId) {
-        try {
-            const teamVaultId = parsed.teamVaultId || useSessionStore.getState().teamVaultId;
-            if (teamVaultId) {
-                teamPath = (await syncService.getVaultFileById(teamVaultId, parsed.fileId)).filePath;
-            }
-        } catch {
-            teamPath = '';
-        }
-    }
-    if (!teamPath) return [];
-    const candidates: string[] = [];
+    if (!destination || (parsed.teamVaultId && parsed.teamVaultId !== destination.vaultId)) return [];
 
-    for (const [teamPrefix, personalPrefix] of Object.entries(PARA_TEAM_TO_PERSONAL)) {
-        if (teamPath === teamPrefix || teamPath.startsWith(`${teamPrefix}/`)) {
-            const subPath = teamPath === teamPrefix ? '' : teamPath.slice(teamPrefix.length);
-            candidates.push(joinVaultPath(vaultRoot, `${personalPrefix}${subPath}`));
-            break;
-        }
-    }
-
-    try {
+    let path = parsed.filePath;
+    if (parsed.fileId) {
+        // A collision can give this UUID a different physical filename.
         const { readTextFile } = await import('@tauri-apps/plugin-fs');
-        const raw = await readTextFile(joinVaultPath(vaultRoot, '.slash/team_path_mappings.json'));
-        const data = JSON.parse(raw);
-        const teamVaultId = useSessionStore.getState().teamVaultId;
-        const teams: Record<string, Record<string, string>> = data.teams
-            ?? (data.vault_id && data.mappings ? { [data.vault_id]: data.mappings } : {});
-        const mappings = (teamVaultId && teams[teamVaultId]) || Object.values(teams)[0] || {};
-
-        for (const [localDir, remoteDir] of Object.entries(mappings)) {
-            const remote = remoteDir.replace(/\\/g, '/').replace(/\/$/, '');
-            if (teamPath === remote || teamPath.startsWith(`${remote}/`)) {
-                const subPath = teamPath === remote ? '' : teamPath.slice(remote.length);
-                candidates.push(joinVaultPath(vaultRoot, `${localDir}${subPath}`));
-            }
+        try {
+            const index = JSON.parse(await readTextFile(joinVaultPath(root, '.slash/org-file-index.json')));
+            const entry = index.teams?.[destination.vaultId]?.files?.[parsed.fileId];
+            if (entry?.status !== 'active' || entry.file_id !== parsed.fileId) return [];
+            path = entry.local_path;
+        } catch {
+            return [];
         }
-    } catch {
-        // Missing mappings is normal before a team directory has been promoted locally.
     }
-
-    return [...new Set(candidates)];
+    if (organizationDestination(root) !== destination || typeof path !== 'string' ||
+        path.includes('\\') || path.includes(':') || path.split('/').some(part => !part || part === '..' || part === '.')) return [];
+    return [joinVaultPath(root, path)];
 }
 
 async function getLocalNoteCandidates(notePath: string | null | undefined): Promise<string[]> {
@@ -252,7 +223,7 @@ class SnapshotServiceImpl {
         });
         if (fileId) params.set('file_id', fileId);
 
-        const resp = await fetch(`${base}/api/snapshot/list?${params}`, { headers });
+        const resp = await vaultFetch(`${base}/api/v2/snapshot/list?${params}`, { headers });
         if (!resp.ok) throw new Error(`Failed to list snapshots: ${resp.status}`);
 
         const data = await resp.json();
@@ -266,7 +237,7 @@ class SnapshotServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/snapshot/${snapshotId}/content`, { headers });
+        const resp = await vaultFetch(`${base}/api/v2/snapshot/${snapshotId}/content`, { headers });
         if (!resp.ok) throw new Error(`Failed to get snapshot: ${resp.status}`);
 
         return resp.json();
@@ -278,7 +249,7 @@ class SnapshotServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/snapshot/${snapshotId}/revert`, {
+        const resp = await vaultFetch(`${base}/api/v2/snapshot/${snapshotId}/revert`, {
             method: 'POST',
             headers,
             body: JSON.stringify({ assets }),
@@ -294,7 +265,7 @@ class SnapshotServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/snapshot/${snapshotId}`, {
+        const resp = await vaultFetch(`${base}/api/v2/snapshot/${snapshotId}`, {
             method: 'DELETE',
             headers,
         });

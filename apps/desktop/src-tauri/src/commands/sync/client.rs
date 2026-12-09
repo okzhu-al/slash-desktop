@@ -49,7 +49,7 @@ impl SyncClient {
     ) -> Result<SyncNegotiateResponse, String> {
         let resp = self
             .client
-            .post(format!("{}/api/sync/negotiate", self.base_url))
+            .post(format!("{}/api/v2/sync/negotiate", self.base_url))
             .header("Authorization", format!("Bearer {}", self.access_token))
             .json(req)
             .send()
@@ -74,7 +74,7 @@ impl SyncClient {
     ) -> Result<(SyncNegotiateResponse, String), String> {
         let resp = self
             .client
-            .post(format!("{}/api/sync/negotiate", self.base_url))
+            .post(format!("{}/api/v2/sync/negotiate", self.base_url))
             .header("Authorization", format!("Bearer {}", self.access_token))
             .json(req)
             .send()
@@ -100,7 +100,7 @@ impl SyncClient {
     pub async fn push(&self, req: &SyncPushRequest) -> Result<SyncPushResponse, String> {
         let resp = self
             .client
-            .post(format!("{}/api/sync/push", self.base_url))
+            .post(format!("{}/api/v2/sync/push", self.base_url))
             .header("Authorization", format!("Bearer {}", self.access_token))
             .json(req)
             .send()
@@ -122,7 +122,7 @@ impl SyncClient {
     pub async fn pull(&self, req: &SyncPullRequest) -> Result<SyncPullResponse, String> {
         let resp = self
             .client
-            .post(format!("{}/api/sync/pull", self.base_url))
+            .post(format!("{}/api/v2/sync/pull", self.base_url))
             .header("Authorization", format!("Bearer {}", self.access_token))
             .json(req)
             .send()
@@ -158,7 +158,7 @@ impl SyncClient {
         &self,
         vault_id: Option<&str>,
     ) -> Result<slash_sync_proto::TeamScopeResponse, String> {
-        let mut url = format!("{}/api/team/my-scope", self.base_url);
+        let mut url = format!("{}/api/v2/team/my-scope", self.base_url);
         if let Some(vid) = vault_id {
             url = format!("{url}?vault_id={vid}");
         }

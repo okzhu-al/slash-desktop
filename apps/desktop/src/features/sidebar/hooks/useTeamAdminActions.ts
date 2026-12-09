@@ -7,11 +7,11 @@ import { syncService, type TeamTreeNode } from '@/services/SyncService';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useTabsStore } from '@/core/tabs/TabsStore';
 import { getBasename, getParentPath, getRelativePath } from '@/shared/utils/pathUtils';
-import { PARA_TEAM_TO_PERSONAL } from './useTeamDirectoryMapping';
+import { organizationDestination } from '@/core/vault/serverRequests';
 interface UseTeamAdminActionsProps {
     refreshTeamData: (vaultId: string) => void;
-    activeMappings: Map<string, string>;
-    removeMapping: (matchRef: 'source' | 'target', prefixMatch: string) => Promise<void>;
+
+
     rootDir?: string;
     onNoteDeleted?: (id: string) => void;
     onNoteRenamed?: (oldPath: string, newPath: string) => void;
@@ -19,32 +19,16 @@ interface UseTeamAdminActionsProps {
 
 export function useTeamAdminActions({
     refreshTeamData,
-    activeMappings,
-    removeMapping,
+
+
     rootDir,
     onNoteDeleted }: UseTeamAdminActionsProps) {
     const { t } = useTranslation();
 
     const resolveTeamToPhysicalPaths = useCallback((teamPath: string): string[] => {
-        if (!rootDir) return [];
-        const paths: string[] = [];
-        // 1. PARA fallback mapping
-        for (const [teamPrefix, personalPrefix] of Object.entries(PARA_TEAM_TO_PERSONAL)) {
-            if (teamPath === teamPrefix || teamPath.startsWith(teamPrefix + '/')) {
-                const subPath = teamPath === teamPrefix ? '' : teamPath.slice(teamPrefix.length);
-                paths.push(`${rootDir}/${personalPrefix}${subPath}`);
-                break;
-            }
-        }
-        // 2. Active mappings
-        for (const [personalPath, remoteTgt] of activeMappings) {
-            if (teamPath === remoteTgt || teamPath.startsWith(remoteTgt + '/')) {
-                const subPath = teamPath === remoteTgt ? '' : teamPath.slice(remoteTgt.length);
-                paths.push(`${rootDir}/${personalPath}${subPath}`);
-            }
-        }
-        return paths;
-    }, [rootDir, activeMappings]);
+        if (!rootDir || !organizationDestination(rootDir)) return [];
+        return [`${rootDir}/${teamPath}`];
+    }, [rootDir]);
 
     const handleAdminDeleteFile = useCallback(async (filePath: string, fileName: string) => {
         const { ask } = await import('@tauri-apps/plugin-dialog');
@@ -76,11 +60,11 @@ export function useTeamAdminActions({
                 }
             }
 
-            // 清理 unified_sync_state.json
+            // 清理 org-sync-state.json
             if (rootDir) {
                 try {
                     const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
-                    const statePath = `${rootDir}/.slash/unified_sync_state.json`;
+                    const statePath = `${rootDir}/.slash/org-sync-state.json`;
                     const stateStr = await readTextFile(statePath);
                     const state = JSON.parse(stateStr);
                     let changed = false;
@@ -172,11 +156,11 @@ export function useTeamAdminActions({
                 }
             }
 
-            // 清理 unified_sync_state.json 中的 team_hash + personal_hash
+            // 清理 org-sync-state.json 中的 team_hash + personal_hash
             if (rootDir) {
                 try {
                     const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
-                    const statePath = `${rootDir}/.slash/unified_sync_state.json`;
+                    const statePath = `${rootDir}/.slash/org-sync-state.json`;
                     const stateStr = await readTextFile(statePath);
                     const state = JSON.parse(stateStr);
                     let changed = false;
@@ -246,14 +230,13 @@ export function useTeamAdminActions({
             }
 
             // Cleanup local mapping
-            await removeMapping('target', dirPath);
 
             refreshTeamData(teamVaultId);
             autoSyncManager.forceSync('admin_delete_dir');
         } catch (e: any) {
             toast.error(t('team.admin_action_failed', { error: e.message }));
         }
-    }, [t, refreshTeamData, removeMapping, resolveTeamToPhysicalPaths, onNoteDeleted]);
+    }, [t, refreshTeamData, resolveTeamToPhysicalPaths, onNoteDeleted]);
 
     const handleAdminRenameDir = useCallback(async (dirPath: string, currentName: string, targetNewName?: string) => {
         const newName = targetNewName || prompt(t('team.admin_rename_prompt'), currentName);
@@ -286,7 +269,7 @@ export function useTeamAdminActions({
             if (rootDir) {
                 try {
                     const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
-                    const statePath = `${rootDir}/.slash/unified_sync_state.json`;
+                    const statePath = `${rootDir}/.slash/org-sync-state.json`;
                     const stateStr = await readTextFile(statePath);
                     const state = JSON.parse(stateStr);
                     let changed = false;
@@ -319,14 +302,13 @@ export function useTeamAdminActions({
             }
 
             // Clean up local mapping so Team Sync can correctly pull the renamed directory purely based on remote truth
-            await removeMapping('target', dirPath);
 
             refreshTeamData(teamVaultId);
             autoSyncManager.forceSync('admin_rename_dir');
         } catch (e: any) {
             toast.error(t('team.admin_action_failed', { error: e.message }));
         }
-    }, [t, refreshTeamData, removeMapping, resolveTeamToPhysicalPaths, rootDir]);
+    }, [t, refreshTeamData, resolveTeamToPhysicalPaths, rootDir]);
 
     const handleAdminRenameFile = useCallback(async (filePath: string, currentName: string, targetNewName?: string) => {
         const newName = targetNewName || prompt(t('team.admin_rename_prompt'), currentName);
@@ -361,7 +343,7 @@ export function useTeamAdminActions({
             if (rootDir) {
                 try {
                     const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
-                    const statePath = `${rootDir}/.slash/unified_sync_state.json`;
+                    const statePath = `${rootDir}/.slash/org-sync-state.json`;
                     const stateStr = await readTextFile(statePath);
                     const state = JSON.parse(stateStr);
                     let changed = false;
@@ -433,7 +415,7 @@ export function useTeamAdminActions({
             if (rootDir) {
                 try {
                     const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
-                    const statePath = `${rootDir}/.slash/unified_sync_state.json`;
+                    const statePath = `${rootDir}/.slash/org-sync-state.json`;
                     const stateStr = await readTextFile(statePath);
                     const state = JSON.parse(stateStr);
                     let changed = false;
@@ -464,14 +446,13 @@ export function useTeamAdminActions({
             }
 
             // Clean up local mapping so Team Sync can correctly pull the moved directory
-            await removeMapping('target', srcNode.path);
 
             refreshTeamData(teamVaultId);
             autoSyncManager.forceSync('admin_move');
         } catch (e: any) {
             toast.error(t('team.admin_action_failed', { error: e.message }));
         }
-    }, [t, refreshTeamData, removeMapping, resolveTeamToPhysicalPaths, rootDir]);
+    }, [t, refreshTeamData, resolveTeamToPhysicalPaths, rootDir]);
 
     return {
         handleAdminDeleteFile,

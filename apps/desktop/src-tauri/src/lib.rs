@@ -13,6 +13,10 @@ pub mod core;
 mod query_expander;
 mod state;
 mod diagnostics;
+mod vault_open;
+mod offline_split;
+mod vault_service;
+mod personal_cloud;
 
 use crate::state::{AIStateWrapper, AssetIndex, AssetIndexState, DbStateWrapper, SessionStateWrapper, WatcherState, SyncingState, RefactoringState};
 use crate::core::sidecar::{SidecarManager, SidecarState};
@@ -42,6 +46,54 @@ fn shutdown_sidecar_for_update(state: tauri::State<'_, SidecarState>) {
 #[tauri::command]
 fn relaunch_app(app_handle: tauri::AppHandle) {
     app_handle.restart();
+}
+
+#[tauri::command]
+fn inspect_paused_vault(path: String) -> Result<vault_open::Inspection, String> {
+    vault_open::inspect(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+async fn vault_session_key(path: String) -> Result<String, String> {
+    let _work = vault_open::WORK.read().await;
+    vault_open::session_key(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+fn vault_migration_pending(path: String) -> Result<bool, String> {
+    vault_open::migration_pending(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn begin_vault_pause(path: String, draft: Option<vault_open::PendingEdit>, app: tauri::AppHandle) -> Result<(), String> {
+    let admission = vault_open::WORK.read().await;
+    let db = app.state::<DbStateWrapper>();
+    let root = vault_open::active_root(&db)?;
+    if root != std::path::Path::new(&path) { return Err("Vault session changed".into()); }
+    vault_open::begin_quiesce(&root, draft)?;
+    drop(admission);
+    let _drained = vault_open::WORK.write().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_vault_pause(path: String) -> Result<(), String> {
+    let _exclusive = vault_open::WORK.write().await;
+    vault_open::finish_quiesce(std::path::Path::new(&path), false)
+}
+
+#[tauri::command]
+async fn pause_vault_for_migration(path: String, app: tauri::AppHandle) -> Result<(), String> {
+    let _exclusive = vault_open::WORK.write().await;
+    let db = app.state::<DbStateWrapper>();
+    let root = db.0.vault_path.lock().unwrap().clone().ok_or("No active vault")?;
+    if root != std::path::Path::new(&path) { return Err("Vault session changed".into()); }
+    vault_open::finish_quiesce(&root, true)?;
+    core::transfer_manager::TransferManager::stop_scheduler(&app);
+    *app.state::<SessionStateWrapper>().0.lock().unwrap() = Default::default();
+    drop(app.state::<WatcherState>().0.lock().unwrap().take());
+    db.0.close();
+    Ok(())
 }
 
 #[tauri::command]
@@ -124,8 +176,6 @@ pub fn run() {
             let queue_manager = core::ai::queue::AIQueueManager::new(ai_state.runtime.clone(), app_handle.clone());
             let _ = ai_state.queue.set(queue_manager);
 
-            // Phase 6: 启动 TransferManager 后台 scheduler
-            core::transfer_manager::TransferManager::start_scheduler(app_handle.clone());
 
             // 启动 Sidecar (MarkItDown)
             let sidecar_state = app.state::<SidecarState>();
@@ -176,6 +226,7 @@ pub fn run() {
         .manage(SessionStateWrapper::default())
         .manage(crate::state::SyncCapabilitiesState::default())
         .manage(crate::state::TransferNotifyState::default())
+        .manage(crate::state::TransferSchedulerState::default())
         .manage(SyncingState::default())
         .manage(RefactoringState::default())
         .manage(MediaEmbeddingLock(tokio::sync::Mutex::new(())))
@@ -333,10 +384,7 @@ pub fn run() {
             // Screenshot (Native Window Capture)
             commands::screenshot::capture_element_screenshot,
             // Sync (Server Sync Protocol)
-            commands::sync::personal::sync_vault,
-            commands::sync::promote::push_directory_to_vault,
             commands::sync::team::check_sync_connection,
-            commands::sync::team::ensure_team_sync_state,
             commands::sync::team::get_sync_capabilities,
             commands::sync::team::sync_team_vault,
             commands::sync::team::update_local_sync_capabilities,
@@ -352,6 +400,24 @@ pub fn run() {
             // Editor Metadata
             commands::editor::batch_update_editor,
             relaunch_app,
+            inspect_paused_vault,
+            vault_service::vault_sync_destination,
+            vault_service::choose_vault_service,
+            vault_service::vault_sync_mode,
+            vault_service::connect_organization_folder,
+            vault_open::split_vault_siblings,
+            personal_cloud::personal_cloud,
+            vault_session_key,
+            vault_migration_pending,
+            offline_split::personal_cleanup::legacy_cleanup_accounts,
+            offline_split::personal_cleanup::legacy_cleanup_available,
+            offline_split::personal_cleanup::legacy_cleanup_apply,
+            offline_split::offline_split_preview,
+            offline_split::offline_split_apply,
+            offline_split::offline_split_registered,
+            begin_vault_pause,
+            cancel_vault_pause,
+            pause_vault_for_migration,
             safe_dir_exists,
             safe_create_dir,
         ])

@@ -55,7 +55,8 @@ export interface VaultConnectionState {
  * 4. scan_vault(vaultPath) - Run a background DB refresh after UI is usable
  */
 export function useVaultConnection(vaultPath: string | null): VaultConnectionState {
-    const [isDbReady, setIsDbReady] = useState(false);
+    const [readyRoot, setReadyRoot] = useState<string | null>(null);
+    const isDbReady = !!vaultPath && readyRoot === vaultPath;
     const [isScanning, setIsScanning] = useState(false);
 
     const [scanStats, setScanStats] = useState<VaultScanStats | null>(null);
@@ -106,7 +107,7 @@ export function useVaultConnection(vaultPath: string | null): VaultConnectionSta
     useEffect(() => {
         if (!vaultPath) {
             // Reset state when vault is closed
-            setIsDbReady(false);
+            setReadyRoot(null);
             setIsScanning(false);
 
             setScanStats(null);
@@ -131,7 +132,8 @@ export function useVaultConnection(vaultPath: string | null): VaultConnectionSta
                     console.warn('⚠️ [VaultConnection] AI config restore skipped:', e);
                 }
 
-                setIsDbReady(true);
+                if (cancelled) return;
+                setReadyRoot(vaultPath);
                 setError(null);
                 refreshStats();
             } catch (e) {
@@ -149,6 +151,7 @@ export function useVaultConnection(vaultPath: string | null): VaultConnectionSta
                 // Non-fatal, continue without watcher
             }
 
+            if (cancelled) return;
             // Step C: Start embedding background worker
             try {
                 await invoke<string>('start_embedding_worker', { vaultPath });
@@ -199,7 +202,7 @@ export function useVaultConnection(vaultPath: string | null): VaultConnectionSta
                 clearTimeout(scanTimer);
                 scanTimer = null;
             }
-            invoke('close_db').catch(() => {
+            invoke('close_db', { vaultPath }).catch(() => {
                 // Ignore close errors
             });
         };

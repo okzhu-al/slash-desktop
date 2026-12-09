@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+/// Slash Server business API and session generation.
+pub const API_PREFIX: &str = "/api/v2";
+pub const SESSION_GENERATION: i16 = 2;
+pub const UPGRADE_REQUIRED_CODE: &str = "client_upgrade_required";
+
 // ============================================================
 // Slash Sync Protocol — 端云共享数据合约
 // 此 crate 由 Desktop (Tauri) 和 Server (Axum) 共同依赖，
@@ -978,7 +983,15 @@ pub struct TeamScopeDir {
 
 /// GET /api/team/my-scope 响应
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationDirectory {
+    pub directory_id: String,
+    pub directory_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamScopeResponse {
+    #[serde(default)]
+    pub registered_dirs: Option<Vec<OrganizationDirectory>>,
     pub vault_id: String,
     pub scope_dirs: Vec<TeamScopeDir>,
     pub is_full_scope: bool, // Admin = true, 拥有全量访问
@@ -989,4 +1002,27 @@ pub struct TeamScopeResponse {
     /// `managed_dirs` 的 UUID-first 版本。旧客户端继续读取 `managed_dirs`。
     #[serde(default)]
     pub managed_scope_dirs: Vec<TeamScopeDir>,
+}
+
+/// Components written to both APFS and NTFS by the organization directory protocol.
+pub fn valid_organization_component(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved_device = matches!(stem.as_str(), "CON" | "NUL" | "AUX" | "PRN")
+        || ["COM","LPT"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|n|
+            matches!(n, "1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")));
+    !name.is_empty() && !name.ends_with([' ', '.']) && !name.eq_ignore_ascii_case(".slash")
+        && !name.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        && !reserved_device
+}
+
+#[cfg(test)]
+mod organization_path_tests {
+    use super::valid_organization_component as valid;
+    #[test]
+    fn portable_directory_names() {
+        for name in [".slash", "..", "a/b", "a\\b", "COM1.png", "nul", "x:", "trailing.", "a*"] {
+            assert!(!valid(name), "{name}");
+        }
+        for name in ["设计", "01_Projects", "a-b", "company"] { assert!(valid(name)); }
+    }
 }

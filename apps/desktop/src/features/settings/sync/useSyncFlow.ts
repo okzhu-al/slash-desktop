@@ -1,3 +1,4 @@
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * useSyncFlow — SyncTab 的状态管理 Hook
  *
@@ -94,9 +95,9 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
     // ── 🛡️ Layer 2: Vault 身份绑定三元组校验 ──
 
     /** 直接从 serverUrl 获取 teams 列表，不依赖 serverInfo state */
-    const fetchTeamVaultId = async (url: string): Promise<string | undefined> => {
+    const fetchTeamVaultId = async (url: string, accessToken: string): Promise<string | undefined> => {
         try {
-            const resp = await fetch(`${url.replace(/\/+$/, '')}/api/server/info`);
+            const resp = await vaultFetch(`${url.replace(/\/+$/, '')}/api/v2/server/info`, { headers: { Authorization: `Bearer ${accessToken}` } });
             if (resp.ok) {
                 const info = await resp.json();
                 return info.team_vault_id || undefined;
@@ -106,9 +107,9 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
     };
 
     /** 从 serverUrl 获取团队名称 */
-    const fetchTeamName = async (url: string, teamVaultId: string): Promise<string> => {
+    const fetchTeamName = async (url: string, teamVaultId: string, accessToken: string): Promise<string> => {
         try {
-            const resp = await fetch(`${url.replace(/\/+$/, '')}/api/server/info`);
+            const resp = await vaultFetch(`${url.replace(/\/+$/, '')}/api/v2/server/info`, { headers: { Authorization: `Bearer ${accessToken}` } });
             if (resp.ok) {
                 const info = await resp.json();
                 const team = (info.teams || []).find((t: { id: string }) => t.id === teamVaultId);
@@ -206,9 +207,6 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
 
         // 无冲突，写入（追加或更新）
         // 同时写入 teamVaultName 以便后续展示
-        if (mode === 'team' && connTeamVaultId) {
-            incoming.teamVaultName = await fetchTeamName(connServerUrl, connTeamVaultId);
-        }
         await writeVaultBinding(vaultPath, incoming);
         return true;
     };
@@ -253,7 +251,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
         if (!config) return;
 
         try {
-            const resp = await fetch(`${config.serverUrl}/api/sync/vaults`, {
+            const resp = await vaultFetch(`${config.serverUrl}/api/v2/sync/vaults`, {
                 headers: { 'Authorization': `Bearer ${config.accessToken}` },
             });
             if (!resp.ok) return;
@@ -281,14 +279,6 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
 
             if (team) {
                 useSessionStore.getState().setTeamInfo({ teamVaultId: team.id, teamVaultName: team.name });
-                // 确保本地 team_sync_state.json 存在（被邀成员首次同步必需）
-                const vaultRoot = localStorage.getItem('slash_vault_path');
-                if (vaultRoot && team.id) {
-                    invoke('ensure_team_sync_state', { 
-                        vaultPath: vaultRoot, 
-                        teamVaultId: team.id 
-                    }).catch(e => console.warn('[SyncFlow] ensure_team_sync_state failed:', e));
-                }
                 // 获取当前用户角色
                 try {
                     const membersResp = await teamService.listMembers(config.serverUrl, config.accessToken, team.id);
@@ -299,14 +289,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
                             teamVaultId: team.id,
                             teamRole: me.global_role.toLowerCase(),
                         });
-                        // 确保本地 team_sync_state.json 存在（被邀成员首次同步必需）
-                        const vaultRoot = localStorage.getItem('slash_vault_path');
-                        if (vaultRoot && team.id) {
-                            invoke('ensure_team_sync_state', { 
-                                vaultPath: vaultRoot, 
-                                teamVaultId: team.id 
-                            }).catch(e => console.warn('[SyncFlow] ensure_team_sync_state failed:', e));
-                        }
+
                     }
                 } catch (e) {
                     console.warn('[SyncTab] Failed to fetch team role:', e);
@@ -315,14 +298,14 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
     } catch (e) {
         console.warn('[SyncTab] refreshCloudInfo failed:', e);
     }
-    }, []);
+    }, [vaultPath]);
 
     const fetchServerInfo = useCallback(async () => {
         const targetUrl = serverUrl || syncService.getConfig()?.serverUrl;
         if (!targetUrl) return;
         try {
             const baseUrl = targetUrl.replace(new RegExp('/+$'), '');
-            const resp = await fetch(`${baseUrl}/api/server/info`);
+            const resp = await vaultFetch(`${baseUrl}/api/v2/server/info`);
             if (resp.ok) {
                 const info = await resp.json();
                 setServerInfo(info);
@@ -447,7 +430,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             const baseUrl = serverUrl.replace(/\/+$/, '');
 
             // 开荒模式下强制发送 access_code
-            const resp = await fetch(`${baseUrl}/api/auth/pair`, {
+            const resp = await vaultFetch(`${baseUrl}/api/v2/auth/pair`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ access_code: accessCode.trim() }),
@@ -521,7 +504,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             const baseUrl = serverUrl.replace(/\/+$/, '');
 
             // 连接登录模式下强制发送 pin
-            const resp = await fetch(`${baseUrl}/api/auth/pair`, {
+            const resp = await vaultFetch(`${baseUrl}/api/v2/auth/pair`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ pin: accessCode.trim() }),
@@ -590,7 +573,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
         if (!config) return;
 
         try {
-            const resp = await fetch(`${config.serverUrl}/api/server/pin`, {
+            const resp = await vaultFetch(`${config.serverUrl}/api/v2/server/pin`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -625,7 +608,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
         setLoading(true);
         setError('');
         try {
-            const resp = await fetch(`${targetUrl}/api/auth/connect`, {
+            const resp = await vaultFetch(`${targetUrl}/api/v2/auth/connect`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username: username.trim(), password: password.trim() }),
@@ -654,8 +637,8 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             const refreshToken = data.refresh_token;
 
             // 🛡️ Layer 1.5: 团队权限先验验证，物理杜绝短暂登录假连接闪烁
-            const actualTeamVaultId = selectedTeamId || await fetchTeamVaultId(targetUrl);
-            const cloudVaultsResp = await fetch(`${targetUrl}/api/sync/vaults`, {
+            const actualTeamVaultId = selectedTeamId || await fetchTeamVaultId(targetUrl, data.access_token);
+            const cloudVaultsResp = await vaultFetch(`${targetUrl}/api/v2/sync/vaults`, {
                 headers: { 'Authorization': `Bearer ${data.access_token}` },
             });
             if (!cloudVaultsResp.ok) {
@@ -704,13 +687,13 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             }
 
             // 🛡️ Layer 2: Vault 身份绑定校验
-            const actualTeamVaultName = actualTeamVaultId ? await fetchTeamName(targetUrl, actualTeamVaultId) : undefined;
+            const actualTeamVaultName = actualTeamVaultId ? await fetchTeamName(targetUrl, actualTeamVaultId, data.access_token) : undefined;
             if (!await verifyVaultBinding('team', targetUrl, newUserId, actualTeamVaultId, newDisplayName, actualTeamVaultName, username.trim())) return;
             
             if (actualTeamVaultId) {
                 useSessionStore.getState().setTeamInfo({ teamVaultId: actualTeamVaultId });
                 // 确保本地 team_sync_state.json 存在（被邀成员首次同步必需）
-                const vaultRoot = localStorage.getItem('slash_vault_path');
+                const vaultRoot = vaultPath;
                 if (vaultRoot && actualTeamVaultId) {
                     invoke('ensure_team_sync_state', { 
                         vaultPath: vaultRoot, 
@@ -781,7 +764,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
                 reqBody.vault_id = selectedTeamId;
             }
 
-            const resp = await fetch(`${targetUrl}/api/auth/connect`, {
+            const resp = await vaultFetch(`${targetUrl}/api/v2/auth/connect`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(reqBody),
@@ -828,9 +811,13 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             }
 
             // 🛡️ Layer 2: Vault 身份绑定校验
-            const actualTeamVaultId = selectedTeamId || await fetchTeamVaultId(targetUrl);
-            const actualTeamVaultName = actualTeamVaultId ? await fetchTeamName(targetUrl, actualTeamVaultId) : undefined;
+            const actualTeamVaultId = data.joined_vault_id || selectedTeamId || await fetchTeamVaultId(targetUrl, data.access_token);
+            const actualTeamVaultName = actualTeamVaultId ? await fetchTeamName(targetUrl, actualTeamVaultId, data.access_token) : undefined;
             if (!await verifyVaultBinding('team', targetUrl, newUserId, actualTeamVaultId, joinDisplayName, actualTeamVaultName, username.trim())) return;
+            if (vaultPath && actualTeamVaultId) {
+                await invoke('ensure_team_sync_state', { vaultPath, teamVaultId: actualTeamVaultId });
+                useSessionStore.getState().setTeamInfo({ teamVaultId: actualTeamVaultId });
+            }
             const vaultId = await resolveVaultId(vaultPath);
             syncService.saveConfig({ serverUrl: targetUrl, accessToken: data.access_token, vaultId, userId: newUserId || '__personal__' });
             useSessionStore.getState().setUserInfo({ userType: 'team' });
@@ -905,7 +892,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
         setSyncResult('');
 
         try {
-            const result = await syncService.syncVault(vaultPath);
+            const result = await syncService.syncTeamVault(vaultPath);
             setSyncStatus('success');
             if (result.files_pushed === 0 && result.files_pulled === 0) {
                 setSyncResult('✅ 已是最新，无需同步');
@@ -1000,7 +987,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             useSessionStore.getState().setUserInfo({ userId: result.user_id || undefined, displayName: createDisplayName });
             useSessionStore.getState().setTeamInfo({ teamVaultId: result.vault_id, teamVaultName: result.name, teamRole: 'admin' });
             // 确保本地 team_sync_state.json 存在（被邀成员首次同步必需）
-            const vaultRoot = localStorage.getItem('slash_vault_path');
+            const vaultRoot = vaultPath;
             if (vaultRoot && result.vault_id) {
                 invoke('ensure_team_sync_state', { 
                     vaultPath: vaultRoot, 
@@ -1044,7 +1031,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
                 targetUrl = `http://${targetUrl}`;
             }
 
-            const resp = await fetch(`${targetUrl}/api/server/request-new-code`, { 
+            const resp = await vaultFetch(`${targetUrl}/api/v2/server/request-new-code`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(username.trim() ? { username: username.trim() } : {})
@@ -1108,7 +1095,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
         setLoading(true);
         setError('');
         try {
-            const resp = await fetch(`${targetUrl}/api/server/request-new-code`, {
+            const resp = await vaultFetch(`${targetUrl}/api/v2/server/request-new-code`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username: username.trim() }),
@@ -1156,7 +1143,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
         setLoading(true);
         setError('');
         try {
-            const resp = await fetch(`${config.serverUrl}/api/auth/admin-reset`, {
+            const resp = await vaultFetch(`${config.serverUrl}/api/v2/auth/admin-reset`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1201,7 +1188,7 @@ export function useSyncFlow(vaultPath?: string, onBlockClose?: (blocked: boolean
             }
 
             // 🛡️ Layer 2: Vault 身份绑定校验
-            if (!await verifyVaultBinding('team', config.serverUrl, newUserId, await fetchTeamVaultId(config.serverUrl), newDisplayName)) return;
+            if (!await verifyVaultBinding('team', config.serverUrl, newUserId, await fetchTeamVaultId(config.serverUrl, data.access_token), newDisplayName)) return;
             const vaultId = await resolveVaultId(vaultPath);
             syncService.saveConfig({ serverUrl: config.serverUrl, accessToken: data.access_token, vaultId, userId: newUserId || '__personal__' });
             useSessionStore.getState().setUserInfo({ userType: 'team' });

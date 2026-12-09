@@ -5123,6 +5123,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -6261,7 +6262,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slash"
-version = "0.1.0"
+version = "0.2.0-rc.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6271,10 +6272,12 @@ dependencies = [
  "gray_matter",
  "image 0.24.9",
  "keyring",
+ "libc",
  "log",
  "notify 6.1.1",
  "notify-debouncer-mini",
  "ollama-rs",
+ "quick-xml 0.38.4",
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
@@ -6302,6 +6305,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "walkdir",
+ "windows-sys 0.61.2",
  "zip 8.4.0",
 ]
 
@@ -6320,7 +6324,7 @@ dependencies = [
 
 [[package]]
 name = "slash-server"
-version = "0.1.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "argon2",
  "async-trait",

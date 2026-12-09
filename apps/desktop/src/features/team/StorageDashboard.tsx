@@ -5,7 +5,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     FileText, Image, Clock, Trash2, Archive,
-    Loader2, Cloud, RefreshCw, Users, User, AlertTriangle
+    Loader2, Cloud, RefreshCw, Users, AlertTriangle
 } from 'lucide-react';
 import { cn } from '@/shared/utils/cn';
 import { syncService } from '@/services/SyncService';
@@ -13,7 +13,6 @@ import {
     teamService,
     type StorageStatsResponse,
     type CleanupTarget,
-    type MemberUsage,
     type CategoryStats
 } from '@/services/TeamService';
 import { toast } from 'sonner';
@@ -131,11 +130,10 @@ export function StorageDashboard() {
         );
     }
 
-    const { team_space, personal_space, snapshots, legacy_files, by_member, total_bytes } = stats;
+    const { team_space, snapshots, legacy_files, total_bytes } = stats;
 
     const teamSpaceSize = team_space.markdown.size_bytes + team_space.media.size_bytes + team_space.trash.size_bytes;
-    const personalSpaceSize = personal_space.markdown.size_bytes + personal_space.media.size_bytes;
-    const snapshotsSize = snapshots.team.size_bytes + snapshots.personal.size_bytes;
+    const snapshotsSize = snapshots.team.size_bytes;
 
     return (
         <div className="space-y-8">
@@ -162,27 +160,25 @@ export function StorageDashboard() {
 
                 <div className="h-4 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden flex">
                     {teamSpaceSize > 0 && <div className="h-full bg-[#002FA7] transition-all duration-700 hover:brightness-110" style={{ width: `${Math.max((teamSpaceSize / total_bytes) * 100, 1)}%` }} title={`团队空间 - ${formatBytes(teamSpaceSize)}`} />}
-                    {personalSpaceSize > 0 && <div className="h-full bg-[#006540] transition-all duration-700 hover:brightness-110" style={{ width: `${Math.max((personalSpaceSize / total_bytes) * 100, 1)}%` }} title={`个人空间 - ${formatBytes(personalSpaceSize)}`} />}
                     {snapshotsSize > 0 && <div className="h-full bg-[#EFE0CC] transition-all duration-700 hover:brightness-110" style={{ width: `${Math.max((snapshotsSize / total_bytes) * 100, 1)}%` }} title={`快照 - ${formatBytes(snapshotsSize)}`} />}
                     {legacy_files.size_bytes > 0 && <div className="h-full bg-[#A42227] transition-all duration-700 hover:brightness-110" style={{ width: `${Math.max((legacy_files.size_bytes / total_bytes) * 100, 1)}%` }} title={`旧版文件 - ${formatBytes(legacy_files.size_bytes)}`} />}
                 </div>
 
                 <div className="flex flex-wrap gap-x-6 gap-y-2 mt-2">
-                    <LegendItem color="bg-[#002FA7]" label={`A. ${t('team.storage_team_space')}`} bytes={teamSpaceSize} />
-                    <LegendItem color="bg-[#006540]" label={`B. ${t('team.storage_personal_backup')}`} bytes={personalSpaceSize} />
-                    <LegendItem color="bg-[#EFE0CC]" label={`C. ${t('team.storage_snapshots_legacy')}`} bytes={snapshotsSize} />
+                    <LegendItem color="bg-[#002FA7]" label={t('team.storage_team_space')} bytes={teamSpaceSize} />
+                    <LegendItem color="bg-[#EFE0CC]" label={t('team.storage_snapshots_legacy')} bytes={snapshotsSize} />
                     {legacy_files.size_bytes > 0 && <LegendItem color="bg-[#A42227]" label={t('team.storage_legacy')} bytes={legacy_files.size_bytes} />}
                 </div>
             </div>
 
             {/* ── 明细版块 (A / B / C 平行布局) ── */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
 
                 {/* A. Team Space */}
                 <div className="rounded-xl border border-[#002FA7]/30 dark:border-blue-500/35 p-5 space-y-4 bg-white dark:bg-zinc-900 border-t-4 border-t-[#002FA7] shadow-sm flex flex-col">
                     <div className="flex items-center gap-2 mb-2">
                         <Users size={16} className="text-[#002FA7] dark:text-blue-400" />
-                        <h3 className="font-semibold text-[#002FA7] dark:text-blue-400">A. {t('team.storage_team_space')}</h3>
+                        <h3 className="font-semibold text-[#002FA7] dark:text-blue-400">{t('team.storage_team_space')}</h3>
                     </div>
                     <div className="flex-1 space-y-3">
                         <StatItem icon={<FileText size={14} />} label={t('team.storage_team_markdown')} stats={team_space.markdown} color="text-[#002FA7] dark:text-blue-400" />
@@ -196,27 +192,14 @@ export function StorageDashboard() {
                     )}
                 </div>
 
-                {/* B. Personal Space */}
-                <div className="rounded-xl border border-[#006540]/30 dark:border-[#006540]/50 p-5 space-y-4 bg-white dark:bg-zinc-900 border-t-4 border-t-[#006540] shadow-sm flex flex-col">
-                    <div className="flex items-center gap-2 mb-2">
-                        <User size={16} className="text-[#006540]" />
-                        <h3 className="font-semibold text-[#006540] dark:text-[#006540]">B. {t('team.storage_personal_backup')}</h3>
-                    </div>
-                    <div className="flex-1 space-y-3">
-                        <StatItem icon={<FileText size={14} />} label={t('team.storage_personal_markdown')} stats={personal_space.markdown} color="text-[#006540] dark:text-[#006540]" />
-                        <StatItem icon={<Image size={14} />} label={t('team.storage_personal_media')} stats={personal_space.media} color="text-[#006540] dark:text-[#006540]" />
-                    </div>
-                </div>
-
                 {/* C. Snapshots */}
                 <div className="rounded-xl border border-[#EFE0CC]/50 dark:border-[#EFE0CC]/50 p-5 space-y-4 bg-white dark:bg-zinc-900 border-t-4 border-t-[#EFE0CC] shadow-sm flex flex-col">
                     <div className="flex items-center gap-2 mb-2">
                         <Clock size={16} className="text-[#B38F5A]" />
-                        <h3 className="font-semibold text-[#B38F5A] dark:text-[#B38F5A]">C. {t('team.storage_snapshots_legacy')}</h3>
+                        <h3 className="font-semibold text-[#B38F5A] dark:text-[#B38F5A]">{t('team.storage_snapshots_legacy')}</h3>
                     </div>
                     <div className="flex-1 space-y-3">
                         <StatItem icon={<Archive size={14} />} label={t('team.storage_snapshots_team')} stats={snapshots.team} color="text-[#B38F5A] dark:text-[#B38F5A]" />
-                        <StatItem icon={<Archive size={14} />} label={t('team.storage_snapshots_personal')} stats={snapshots.personal} color="text-[#B38F5A] dark:text-[#B38F5A]" />
                     </div>
                     {snapshotsSize > 0 && (
                         <button onClick={() => handleOpenCleanup('snapshots')} className="w-full mt-4 py-2 bg-[#A42227]/10 hover:bg-[#A42227]/20 dark:bg-[#A42227]/20 dark:hover:bg-[#A42227]/30 text-[#A42227] dark:text-[#A42227] text-xs font-semibold rounded-lg transition-colors cursor-pointer">
@@ -242,25 +225,6 @@ export function StorageDashboard() {
                     <button onClick={() => handleOpenCleanup('legacy_files')} className="px-4 py-1.5 bg-[#A42227]/10 hover:bg-[#A42227]/20 dark:bg-[#A42227]/20 dark:hover:bg-[#A42227]/30 text-[#A42227] dark:text-[#A42227] text-xs font-semibold rounded-lg transition-colors cursor-pointer">
                         {t('team.storage_cleanup_btn')}
                     </button>
-                </div>
-            )}
-
-            {/* ── 按成员占用排行 ── */}
-            {by_member.length > 0 && (
-                <div className="rounded-xl border border-[#C8C8C8] dark:border-zinc-800 overflow-hidden bg-white dark:bg-zinc-900 shadow-sm">
-                    <div className="flex items-center justify-between px-5 py-3 bg-zinc-50 dark:bg-zinc-800/40 border-b border-[#C8C8C8] dark:border-zinc-800">
-                        <h3 className="text-sm font-semibold text-zinc-700 dark:text-zinc-300">
-                            {t('team.storage_member_usage_title')}
-                        </h3>
-                    </div>
-                    <div className="divide-y divide-zinc-100 dark:divide-zinc-800/50">
-                        {(() => {
-                            const maxBytes = Math.max(...by_member.map(m => m.total_bytes));
-                            return by_member.map((member) => (
-                                <MemberRow key={member.user_id} member={member} maxBytes={maxBytes} />
-                            ));
-                        })()}
-                    </div>
                 </div>
             )}
 
@@ -308,62 +272,6 @@ function StatItem({ icon, label, stats, color }: { icon: React.ReactNode, label:
         </div>
     );
 }
-
-function MemberRow({ member, maxBytes }: { member: MemberUsage; maxBytes: number }) {
-    const mdSize = member.markdown.size_bytes;
-    const mediaSize = member.media.size_bytes;
-    const totalPct = maxBytes > 0 ? (member.total_bytes / maxBytes) * 100 : 0;
-    const mdInnerPct = member.total_bytes > 0 ? (mdSize / member.total_bytes) * 100 : 0;
-    const mediaInnerPct = member.total_bytes > 0 ? (mediaSize / member.total_bytes) * 100 : 0;
-
-    return (
-        <div className="px-5 py-4 flex items-center gap-4 hover:bg-zinc-50 dark:hover:bg-zinc-800/20 transition-colors">
-            {/* Avatar */}
-            <div className="w-8 h-8 rounded-full bg-[#002FA7]/10 dark:bg-[#002FA7]/20 flex items-center justify-center text-xs font-bold text-[#002FA7] dark:text-blue-400 shrink-0 uppercase shadow-sm border border-[#002FA7]/30 dark:border-blue-500/35">
-                {member.display_name.charAt(0)}
-            </div>
-
-            {/* Info */}
-            <div className="flex-1 min-w-0 space-y-1.5">
-                <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200 truncate">{member.display_name}</span>
-                    <span className="text-sm font-semibold text-zinc-700 dark:text-zinc-300 font-mono tracking-tight">{formatBytes(member.total_bytes)}</span>
-                </div>
-
-                {/* Bar chart (no quota background) */}
-                <div className="flex items-center w-full">
-                    <div
-                        className="h-1.5 rounded-full overflow-hidden flex isolate"
-                        style={{ width: `${Math.max(totalPct, 1)}%` }}
-                    >
-                        {mdSize > 0 && (
-                            <div
-                                className="h-full bg-[#006540] transition-all duration-500 first:rounded-l-full last:rounded-r-full"
-                                style={{ width: `${mdInnerPct}%` }}
-                                title={`MD: ${formatBytes(mdSize)}`}
-                            />
-                        )}
-                        {mediaSize > 0 && (
-                            <div
-                                className="h-full bg-[#EFE0CC] transition-all duration-500 first:rounded-l-full last:rounded-r-full"
-                                style={{ width: `${mediaInnerPct}%` }}
-                                title={`Media: ${formatBytes(mediaSize)}`}
-                            />
-                        )}
-                    </div>
-                </div>
-
-                {/* Type breakdown */}
-                <div className="flex gap-4 text-[10px] text-[#545454] mt-1">
-                    <span className="flex items-center gap-1"><FileText size={10} className="text-[#006540]" /> {formatBytes(member.markdown.size_bytes)} Markdown</span>
-                    <span className="flex items-center gap-1"><Image size={10} className="text-[#B38F5A]" /> {formatBytes(member.media.size_bytes)} Media</span>
-                </div>
-            </div>
-        </div>
-    );
-}
-
-// ── Cleanup Panel ──
 
 function CleanupPanel({
     target,

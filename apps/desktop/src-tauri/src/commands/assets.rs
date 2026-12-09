@@ -239,6 +239,7 @@ use walkdir::WalkDir;
 #[derive(Serialize)]
 pub struct CleanupResult {
     pub moved_count: u32,
+    pub cleared_count: u64,
     pub space_saved_bytes: u64,
 }
 
@@ -285,6 +286,10 @@ fn extract_asset_references(content: &str) -> Vec<String> {
     refs
 }
 
+pub(crate) fn system_metadata(name: &str) -> bool {
+    name == ".DS_Store" || name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case("desktop.ini")
+}
+
 /// 孤儿资产清理核心逻辑（纯函数，不依赖 Tauri State）
 /// 扫描所有 .md 文件，将未被引用的 assets/ 文件移入 .trash/
 /// 返回 (moved_count, space_saved_bytes, removed_hashes)
@@ -316,7 +321,6 @@ pub fn clean_orphan_assets(vault_path: &Path) -> Result<(u32, u64, Vec<String>),
 
     // Scan assets directory and identify orphans
     let mut orphans: Vec<PathBuf> = Vec::new();
-    let system_files = ["DS_Store", "Thumbs.db", "desktop.ini"];
 
     for entry in WalkDir::new(&assets_dir)
         .max_depth(1)
@@ -328,7 +332,7 @@ pub fn clean_orphan_assets(vault_path: &Path) -> Result<(u32, u64, Vec<String>),
             if let Some(filename) = path.file_name() {
                 let filename_str = filename.to_string_lossy();
 
-                if system_files.iter().any(|sf| filename_str.contains(sf)) {
+                if system_metadata(&filename_str) {
                     continue;
                 }
 
@@ -374,14 +378,48 @@ pub fn clean_orphan_assets(vault_path: &Path) -> Result<(u32, u64, Vec<String>),
     Ok((moved_count, space_saved, removed_relative_paths))
 }
 
+pub(crate) fn empty_local_trash(root: &Path) -> std::io::Result<(u64, u64)> {
+    let trash = root.join(".trash");
+    let mut count = 0;
+    let mut bytes = 0;
+    match fs::symlink_metadata(&trash) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e),
+        Ok(metadata) if !metadata.is_dir() => return Err(std::io::Error::other("Invalid .trash directory")),
+        Ok(_) => {}
+    }
+    for entry in WalkDir::new(&trash).follow_root_links(false) {
+        let entry = entry?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if fs::symlink_metadata(entry.path())?.file_attributes() & 0x400 != 0 {
+                return Err(std::io::Error::other("Unexpected reparse point in .trash"));
+            }
+        }
+        if entry.file_type().is_file() {
+            bytes += entry.metadata()?.len();
+            count += 1;
+        }
+    }
+    fs::remove_dir_all(trash)?;
+    Ok((count, bytes))
+}
+
 #[tauri::command]
-pub fn clean_unused_assets(
+pub async fn clean_unused_assets(
     vault_path: String,
-    index_state: State<AssetIndexState>,
+    index_state: State<'_, AssetIndexState>,
+    db: State<'_, crate::state::DbStateWrapper>,
 ) -> Result<CleanupResult, String> {
     let vault = PathBuf::from(&vault_path);
 
-    let (moved_count, space_saved_bytes, removed_paths) = clean_orphan_assets(&vault)?;
+    let _guard = crate::vault_open::WORK.write().await;
+    if crate::vault_open::active_root(&db)? != vault {
+        return Err("Active vault changed".into());
+    }
+    let (cleared_count, space_saved_bytes) = empty_local_trash(&vault).map_err(|e| e.to_string())?;
+    let (moved_count, _, removed_paths) = clean_orphan_assets(&vault)?;
 
     // Update index: remove moved files
     if !removed_paths.is_empty() {
@@ -403,6 +441,7 @@ pub fn clean_unused_assets(
     }
 
     Ok(CleanupResult {
+        cleared_count,
         moved_count,
         space_saved_bytes,
     })

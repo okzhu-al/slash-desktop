@@ -31,7 +31,10 @@ pub async fn push_directory_to_vault(
     target_vault_id: String,
     #[allow(unused_variables)] editor_name: Option<String>,
 ) -> Result<u32, String> {
+    let _work = crate::vault_open::WORK.read().await;
     let root = PathBuf::from(&vault_path);
+    let active = crate::vault_open::active_root(tauri::Manager::state::<crate::state::DbStateWrapper>(&app).inner())?;
+    if active != root { return Err("Vault session changed".into()); }
     let dir_path = root.join(&source_dir);
     if !dir_path.exists() {
         return Err(format!("Directory does not exist: {source_dir}"));

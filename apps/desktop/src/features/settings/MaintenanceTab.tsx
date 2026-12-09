@@ -6,6 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { cleanUnusedAssets, formatBytes, rebuildAssetIndex } from "@/core/media/AssetCleanupService";
+import { DeferredLegacyCleanup } from '@/core/vault/LegacyCleanup';
+import { useFileSystemStore } from '@/core/fs/store';
 import { vaultService } from "@/core/vault/VaultService";
 
 interface EmbeddingStats {
@@ -23,8 +25,10 @@ interface EmbeddingStats {
 
 export const MaintenanceTab = () => {
     const { t } = useTranslation();
+    const activePath = useFileSystemStore(state => state.root?.path);
     const [cleanupStatus, setCleanupStatus] = useState<'idle' | 'loading' | 'done'>('idle');
-    const [cleanupResult, setCleanupResult] = useState<{ count: number; space: string } | null>(null);
+    const [cleanupError, setCleanupError] = useState('');
+    const [cleanupResult, setCleanupResult] = useState<{ count: number; cleared: number; space: string } | null>(null);
     const [rebuildStatus, setRebuildStatus] = useState<'idle' | 'loading' | 'done'>('idle');
     const [rebuildResult, setRebuildResult] = useState<number | null>(null);
 
@@ -161,6 +165,7 @@ export const MaintenanceTab = () => {
                 </div>
             </div>
 
+            {import.meta.env.VITE_ENABLE_LEGACY_CLEANUP_QA === 'true' && activePath && <DeferredLegacyCleanup key={activePath} path={activePath}/>}
             {/* ── Storage Cleanup Section ── */}
             <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800">
                 <h3 className="text-base font-medium text-zinc-900 dark:text-zinc-100 mb-1 flex items-center gap-2">
@@ -176,15 +181,17 @@ export const MaintenanceTab = () => {
                         onClick={async () => {
                             setCleanupStatus('loading');
                             setCleanupResult(null);
+                            setCleanupError('');
                             try {
                                 const result = await cleanUnusedAssets();
                                 setCleanupResult({
+                                    cleared: result.cleared_count,
                                     count: result.moved_count,
                                     space: formatBytes(result.space_saved_bytes)
                                 });
                                 setCleanupStatus('done');
                             } catch (e) {
-                                console.error('Cleanup failed:', e);
+                                setCleanupError(String(e));
                                 setCleanupStatus('idle');
                             }
                         }}
@@ -202,12 +209,13 @@ export const MaintenanceTab = () => {
                             : (t("settings.cleanup_button") || "Clean Unused Assets")}
                     </button>
 
+                    {cleanupError && <p role="alert" className="text-sm text-red-600">{cleanupError}</p>}
                     {cleanupStatus === 'done' && cleanupResult && (
                         <div className="mt-4 p-3 bg-[#006540]/10 border border-[#006540]/30 rounded-lg">
                             <p className="text-sm text-[#006540] dark:text-[#006540]">
-                                {cleanupResult.count === 0
+                                {cleanupResult.count === 0 && cleanupResult.cleared === 0
                                     ? t("settings.cleanup_none")
-                                    : t("settings.cleanup_done", { count: cleanupResult.count, space: cleanupResult.space })
+                                    : t("settings.cleanup_done", { count: cleanupResult.count, cleared: cleanupResult.cleared, space: cleanupResult.space })
                                 }
                             </p>
                         </div>

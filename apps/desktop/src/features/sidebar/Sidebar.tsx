@@ -1,3 +1,6 @@
+import { vaultService } from '@/core/vault/VaultService';
+import { NewOrganizationDirectory } from '@/features/team/NewOrganizationDirectory';
+import { organizationDestination } from '@/core/vault/serverRequests';
 import { useEffect, useState, useCallback, useRef } from "react";
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from "react-i18next";
@@ -99,9 +102,8 @@ export const Sidebar = ({
 
     const teamVaultId = useSessionStore(s => s.teamVaultId);
     const teamVaultName = useSessionStore(s => s.teamVaultName);
-    const hasTeamVault = !!teamVaultId && !!teamVaultName && syncService.getConfig() !== null;
+    const hasTeamVault = !!repo?.rootDir && !!organizationDestination(repo.rootDir);
 
-    const [teamDirectoryOptions, setTeamDirectoryOptions] = useState<string[]>([]);
     const [teamTree, setTeamTree] = useState<TeamTreeNode[]>([]);
     const [teamExpandedDirs, setTeamExpandedDirs] = useState<Set<string>>(new Set());
     const lastTeamRefreshAtRef = useRef(0);
@@ -116,14 +118,13 @@ export const Sidebar = ({
         return isTeamAdmin && destNode.is_dir;
     }, [isTeamAdmin]);
 
-    const { teamDirectories, teamRoots, activeMappings, removeMapping } = useTeamDirectoryMapping({
+    const { teamDirectories, teamRoots } = useTeamDirectoryMapping({
         rootDir: repo?.rootDir,
         hasTeamVault,
         teamTree,
     });
 
     const refreshTeamData = useCallback((vaultId: string) => {
-        syncService.listVaultDirectories(vaultId).then(setTeamDirectoryOptions).catch(() => { });
         syncService.getVaultTree(vaultId).then(tree => {
             setTeamTree(tree);
             setTeamExpandedDirs(prev => {
@@ -136,8 +137,8 @@ export const Sidebar = ({
 
     const { handleAdminDeleteFile, handleAdminDeleteDir, handleAdminRenameDir, handleAdminRenameFile, handleTeamDragEnd } = useTeamAdminActions({
         refreshTeamData,
-        activeMappings,
-        removeMapping,
+
+
         rootDir: repo?.rootDir,
         onNoteDeleted,
         onNoteRenamed
@@ -154,16 +155,14 @@ export const Sidebar = ({
     });
 
     const {
-        handleDelete, confirmRename, handleCreateNote, handleCreateFolder,
-        handleRename, handleDuplicate, handleReveal, handleMoveFile, handlePromoteToTeam,
+        handleDelete, confirmRename, handleCreateNote, handleCreateFolder: createLocalFolder,
+        handleRename, handleDuplicate, handleReveal, handleMoveFile,
     } = useFileTreeActions({
         repo,
         hasTeamVault,
         teamDirectories,
-        activeMappings,
-        teamDirectoryOptions,
-        removeMapping,
-        refreshTeamData,
+
+
         setEditingPath,
         onSelectNote,
         onNoteDeleted,
@@ -171,6 +170,12 @@ export const Sidebar = ({
         onFolderDeleted,
     });
 
+    const [newTeamDirectory, setNewTeamDirectory] = useState<{root:string; parent:string} | null>(null);
+    const handleCreateFolder = (parent?: string) => {
+        if (repo && organizationDestination(repo.rootDir)) {
+            setNewTeamDirectory({root:repo.rootDir, parent:parent || repo.rootDir + '/01_Projects'});
+        } else { void createLocalFolder(parent); }
+    };
     useCommand("app.new_note", () => handleCreateNote());
     useCommand("app.new_folder", () => handleCreateFolder());
 
@@ -334,10 +339,8 @@ export const Sidebar = ({
         onSelectProjectFolder: (item: FileSystemItem) => {
             onSelectProjectFolder?.(item.path, item.name);
         },
-        onPromoteToTeam: hasTeamVault ? handlePromoteToTeam : undefined,
         teamDirectories,
         teamRoots,
-        teamDirectoryOptions: teamDirectoryOptions.length > 0 ? teamDirectoryOptions : undefined,
         teamTree: teamTree.length > 0 ? teamTree : undefined,
         isMaintenanceMode: isAdminManageMode,
     };
@@ -351,6 +354,11 @@ export const Sidebar = ({
                 isResizing ? "transition-none" : ""
             )}
         >
+            {newTeamDirectory && repo?.rootDir === newTeamDirectory.root && <NewOrganizationDirectory
+                root={newTeamDirectory.root} parent={newTeamDirectory.parent}
+                onClose={()=>setNewTeamDirectory(null)}
+                onCreated={()=>{setNewTeamDirectory(null); refreshTree();}}
+            />}
             {isResizing && (
                 <div className="fixed inset-0 z-99999 cursor-col-resize" />
             )}
@@ -606,7 +614,7 @@ export const Sidebar = ({
 
                 <SidebarFooter
                     rootDir={repo?.rootDir}
-                    vaultName={root?.name}
+                    vaultName={root ? vaultService.displayName(root.path) : undefined}
                     teamVaultName={teamVaultName ?? undefined}
                     activeSpace={activeSpace}
                     hasTeamVault={hasTeamVault}

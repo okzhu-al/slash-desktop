@@ -9,9 +9,9 @@
  *
  * 存储策略：
  * - 全部内存态，不再 localStorage 持久化
- * - 应用启动/重新登录后调用 refreshUnread() 从 GET /api/collab/unread 重建
+ * - 应用启动/重新登录后调用 refreshUnread() 从 GET /api/v2/collab/unread 重建
  * - 红点语义：有他人 seq > read_seq[file] 的事件
- * - 消红时机：用户打开协作历史 Tab → markRead() → PUT /api/collab/read（服务端更新已读游标）
+ * - 消红时机：用户打开协作历史 Tab → markRead() → PUT /api/v2/collab/read（服务端更新已读游标）
  */
 
 import { create } from 'zustand';
@@ -126,7 +126,7 @@ interface CollabNotifyState {
     // ── 写入 ──
     /** 从 collab:new-events 事件增量标记未读 */
     markUnreadFromEvents: (events: CollabEvent[]) => void;
-    /** 登录后从 GET /api/collab/unread 全量重建红点 */
+    /** 登录后从 GET /api/v2/collab/unread 全量重建红点 */
     refreshUnread: (vaultId: string) => Promise<void>;
     /** 用户打开协作历史 Tab → 消红 + 写服务端已读游标 */
     markRead: (path: string, vaultId: string, entry?: UnreadFileEntry) => Promise<void>;

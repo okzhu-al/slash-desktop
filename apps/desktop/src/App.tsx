@@ -1,3 +1,6 @@
+import { organizationDestination } from '@/core/vault/serverRequests';
+import { startPersonalCloud } from '@/features/personal-cloud/PersonalCloudSettings';
+import { allowNormalVaultOpen, vaultService } from '@/core/vault/VaultService';
 import { useEffect, useState, useRef, useCallback, Suspense, lazy } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -317,7 +320,22 @@ function App() {
   });
 
   // Vault Connection Hook - manages database lifecycle
-  const { isDbReady: _isDbReady, isScanning, error: dbError, scanStats: _scanStats } = useVaultConnection(vaultPath);
+  const { isDbReady, isScanning, error: dbError, scanStats: _scanStats } = useVaultConnection(vaultPath);
+
+  useEffect(() => {
+    if (!vaultPath || !isDbReady || !repo) return;
+    const refresh = () => {
+      if (syncService.isConfigured()) void autoSyncManager.start(vaultPath).catch(console.error);
+      else autoSyncManager.stop();
+    };
+    refresh();
+    window.addEventListener('sync:config-changed', refresh);
+    return () => window.removeEventListener('sync:config-changed', refresh);
+  }, [vaultPath, isDbReady, repo]);
+
+  useEffect(() => {
+    if (vaultPath && isDbReady && !organizationDestination(vaultPath)) return startPersonalCloud(vaultPath);
+  }, [vaultPath, isDbReady]);
 
   // Restore last opened vault on app startup
   const hasAttemptedRestore = useRef(false);
@@ -329,13 +347,14 @@ function App() {
     if (hasAttemptedRestore.current) return;
     hasAttemptedRestore.current = true;
 
-    const lastVault = localStorage.getItem('slash-last-vault');
+    const pending = localStorage.getItem('slash-offline-split-pending');
+    const lastVault = pending || localStorage.getItem('slash-last-vault');
     if (lastVault && !vaultPath) {
       import('@tauri-apps/plugin-fs').then(async ({ stat }) => {
         try {
-          await stat(lastVault);
+          if (!pending) await stat(lastVault);
 
-          handleVaultOpened(lastVault);
+          await handleVaultOpened(lastVault);
         } catch {
           console.log('[App] Last vault no longer exists, clearing:', lastVault);
           localStorage.removeItem('slash-last-vault');
@@ -635,16 +654,46 @@ function App() {
     }
   }, [handleTabClick, selectNote]);
 
-  const handleVaultOpened = async (path: string | null) => {
+  const [splitChoice, setSplitChoice] = useState<{key: string; paths: string[]} | null>(null);
+  const openGeneration = useRef(0);
+  const handleVaultOpened = async (path: string | null, chosenBatch?: string) => {
+    const generation = ++openGeneration.current;
+    if (path && !await allowNormalVaultOpen(path)) {
+      setIsRestoring(false);
+      return;
+    }
+    let sessionKey: string | null = null;
+    let destination: import('@/core/vault/serverRequests').OrganizationDestination | null = null;
+    if (path) {
+      try {
+        const split = await invoke<{batch: string; siblings: string[]; names: Record<string, string>; ready: boolean} | null>('split_vault_siblings', {path});
+        if (generation !== openGeneration.current) return;
+        if (split) {
+          vaultService.registerSplitSiblings([path, ...split.siblings], split.names);
+          const key = 'slash-chosen-split:' + split.batch;
+          if (split.ready && chosenBatch !== key && !localStorage.getItem(key)) {
+            setSplitChoice({key, paths: [path, ...split.siblings]});
+            return;
+          }
+        }
+        if (localStorage.getItem('slash-offline-split-pending') === path) localStorage.removeItem('slash-offline-split-pending');
+        sessionKey = await invoke<string>('vault_session_key', { path });
+        destination = await invoke('vault_sync_destination', {path});
+      } catch (error) {
+        setIsRestoring(false);
+        await import('@tauri-apps/plugin-dialog').then(dialog => dialog.message(String(error), { kind: 'error' }));
+        return;
+      }
+    }
+    if (generation !== openGeneration.current) return;
     const tabsStore = useTabsStore.getState();
 
-    // 🛡️ 跨 Vault 切换强制登出（零信任防线）
-    // 若当前已在某个 Vault，并且要切换离开（跳回引导页或另一个 Vault），强制清空全部全局凭证。
-    // 这保证了 vault_binding.json 的 '1 Vault = 1 Team' 不会被内存中的幽灵凭证绕过。
-    if (vaultPath && vaultPath !== path) {
-      console.log('[App] Explicit vault switch detected. Enforcing total logout to prevent session crossover.');
+    if (sessionKey !== localStorage.getItem('slash-active-local-vault')) {
+      autoSyncManager.stop();
       useSessionStore.getState().clearAll();
-      syncService.clearConfig();
+      syncService.setActiveVault(null);
+      if (sessionKey) localStorage.setItem('slash-active-local-vault', sessionKey);
+      else localStorage.removeItem('slash-active-local-vault');
     }
 
     // Save current vault's tabs before switching (if we have a vault)
@@ -674,11 +723,14 @@ function App() {
     // CRITICAL: Clear FileSystem store root immediately to prevent ImageComponent
     // from resolving assets using stale vault path during the transition
     const { clearRoot } = await import('@/core/fs/store').then(m => m.useFileSystemStore.getState());
+    if (generation !== openGeneration.current) return;
     clearRoot();
 
     // Load target vault's tabs
     tabsStore.loadForVault(path);
 
+    syncService.setActiveVault(sessionKey, destination, path);
+    if (!destination) useSessionStore.getState().clearAll();
     setVaultPath(path);
 
     // Ensure PARA folder structure exists
@@ -687,14 +739,12 @@ function App() {
     // Initialize repository
     const newRepo = new FileSystemNoteRepository(path);
     await newRepo.initialize();
+    if (generation !== openGeneration.current) return;
     setRepo(newRepo);
 
     // Load asset index for O(1) deduplication lookups
     loadAssetIndex().catch(console.error);
 
-    // Start auto sync
-    syncService.setActiveVault(path);
-    autoSyncManager.start(path).catch(console.error);
 
     // 从服务端恢复红点状态（清 localStorage 后重登录也能正确重建）
     const teamVaultId = useSessionStore.getState().teamVaultId;
@@ -706,6 +756,11 @@ function App() {
 
     // Persist last opened vault for next app launch
     localStorage.setItem('slash-last-vault', path);
+    if (chosenBatch) localStorage.setItem(chosenBatch, '1');
+    if(sessionStorage.getItem('slash-reopen-sync-settings')===path){
+      sessionStorage.removeItem('slash-reopen-sync-settings');
+      setSettingsInitialTab('sync');setIsSettingsOpen(true);
+    }
 
     // Tab restoration will be handled by the useEffect that watches [repo]
   };
@@ -729,6 +784,11 @@ function App() {
     window.addEventListener('app:open-settings', handleOpenSettings);
     return () => window.removeEventListener('app:open-settings', handleOpenSettings);
   }, []);
+
+  if (splitChoice) return <Suspense fallback={null}><WelcomeScreen showVaultList onVaultOpened={path => {
+    setSplitChoice(null);
+    void handleVaultOpened(path, splitChoice.paths.includes(path) ? splitChoice.key : undefined);
+  }} /></Suspense>;
 
   // Show loading transition while restoring last vault (prevents WelcomeScreen flash)
   if (isRestoring && !vaultPath) {
@@ -1053,7 +1113,7 @@ function App() {
               isGlobal={true}
               vaultPath={vaultPath}
               onClose={() => setShowGlobalGraph(false)}
-              vaultName={vaultPath ? getBasename(vaultPath) : ''}
+              vaultName={vaultPath ? vaultService.displayName(vaultPath) : ''}
               refreshKey={graphRefreshKey}
               onNavigate={navigateToNotePath}
               onFolderClick={(folderPath, folderName) => {

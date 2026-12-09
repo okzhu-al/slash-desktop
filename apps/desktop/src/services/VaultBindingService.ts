@@ -10,7 +10,7 @@
  *   Team 模式:     (serverUrl, userId, teamVaultId)
  *   Personal 模式: (serverUrl, userId, mode)
  */
-import { readTextFile, writeTextFile, mkdir } from '@tauri-apps/plugin-fs';
+import { readTextFile } from '@tauri-apps/plugin-fs';
 
 // ── 类型 ──
 
@@ -75,30 +75,9 @@ export async function readVaultBinding(vaultPath: string): Promise<VaultBinding 
     return bindings[0] || null;
 }
 
-/** 写入完整的 bindings 数组 */
-export async function writeVaultBindings(vaultPath: string, data: VaultBindings): Promise<void> {
-    try {
-        await mkdir(`${vaultPath}/${SLASH_DIR}`, { recursive: true }).catch(() => {});
-        await writeTextFile(bindingPath(vaultPath), JSON.stringify(data, null, 2));
-    } catch (e) {
-        console.warn('[VaultBinding] Failed to write bindings:', e);
-    }
-}
-
-/** 向后兼容：写入单一绑定（覆盖写入） */
-export async function writeVaultBinding(vaultPath: string, binding: VaultBinding): Promise<void> {
-    const existing = await readVaultBindings(vaultPath);
-    const idx = existing.bindings.findIndex(b =>
-        b.mode === binding.mode &&
-        normalizeUrl(b.serverUrl) === normalizeUrl(binding.serverUrl) &&
-        (binding.mode === 'personal' || b.teamVaultId === binding.teamVaultId)
-    );
-    if (idx >= 0) {
-        existing.bindings[idx] = binding;
-    } else {
-        existing.bindings.push(binding);
-    }
-    await writeVaultBindings(vaultPath, existing);
+/** Historical records are immutable until migration commit. */
+export async function writeVaultBinding(_vaultPath: string, _binding: VaultBinding): Promise<never> {
+    throw Error('Legacy vault binding is retired');
 }
 
 // ── 多团队校验 ──

@@ -21,3 +21,8 @@ export const syncInputClass = (theme: keyof typeof syncInputFocusClass = 'blue')
 
 export const syncCombinedInputClass = (theme: keyof typeof syncInputFocusClass = 'blue') =>
     `flex w-full rounded-lg border border-zinc-200 dark:border-zinc-600/60 bg-zinc-50 dark:bg-zinc-800/50 ${syncCombinedInputFocusClass[theme]} transition-all hover:border-zinc-300 dark:hover:border-zinc-500 overflow-hidden text-[13px] shadow-sm`;
+
+export const syncCard = 'space-y-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-800/40';
+export const syncTitle = 'text-sm font-semibold text-zinc-900 dark:text-zinc-100';
+export const syncPrimary = 'rounded-lg bg-[#002FA7] px-4 py-2 text-sm font-medium text-white hover:bg-[#00278c] disabled:opacity-45 dark:bg-blue-600 dark:hover:bg-blue-500';
+export const syncSecondary = 'rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700';

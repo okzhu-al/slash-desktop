@@ -1,0 +1,80 @@
+name: Pilot installers and server
+on:
+  push:
+    tags: ['pilot-*']
+permissions:
+  contents: read
+jobs:
+  linux-server:
+    # Use pilot-suite-* only when a paired Server image is requested.
+    if: startsWith(github.ref_name, 'pilot-suite-')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and export AMD64 Compose image
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("apps/server/Cargo.toml","rb"))["package"]["version"])')
+          image="slash-server:$version"
+          docker build -f apps/server/Dockerfile --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          docker save "$image" | gzip > "Slash-Server-linux-amd64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-server
+          path: Slash-Server-linux-amd64.tar.gz
+  windows-desktop:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build bundled sidecar
+        working-directory: apps/python-sidecar
+        run: |
+          python -m pip install -r requirements.txt pyinstaller pyinstaller-hooks-contrib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python build.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path ../desktop/src-tauri/binaries/slash-sidecar-x86_64-pc-windows-msvc/slash-sidecar-x86_64-pc-windows-msvc.exe)) { throw "Missing bundled sidecar" }
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.92.0
+      - run: pnpm install --frozen-lockfile
+      - name: Build manual installer
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          pnpm exec tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop
+          path: target/release/bundle/nsis/*setup.exe
+          if-no-files-found: error
+  publish-windows-installer:
+    if: startsWith(github.ref_name, 'pilot-desktop-')
+    needs: windows-desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop
+          path: installer
+      - name: Attach the Windows installer to the manual prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)" = true
+          cd installer
+          sha256sum *setup.exe > SHA256SUMS-windows
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" *setup.exe SHA256SUMS-windows

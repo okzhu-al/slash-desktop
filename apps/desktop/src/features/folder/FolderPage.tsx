@@ -8,20 +8,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { cn } from '@/shared/utils/cn';
 import { TeamDirPanel } from '@/features/team/TeamDirPanel';
 import { taskService, type Task } from '@/features/kanban/taskService';
-import { useSessionStore } from '@/stores/useSessionStore';
-import { PARA_TEAM_TO_PERSONAL } from '@/features/sidebar/hooks/useTeamDirectoryMapping';
-
-interface TeamDirectoryMappingEntry {
-    directory_id?: string;
-    local_path?: string;
-    remote_path?: string;
-    status?: string;
-}
-
-// 反向映射：个人 PARA 路径 → 团队 PARA 路径
-const PARA_PERSONAL_TO_TEAM: Record<string, string> = Object.fromEntries(
-    Object.entries(PARA_TEAM_TO_PERSONAL).map(([team, personal]) => [personal, team])
-);
+import { organizationDestination } from '@/core/vault/serverRequests';
+import { teamService } from '@/services/TeamService';
+import { syncService } from '@/services/SyncService';
 
 interface FolderAIConfig {
     provider_type: string;
@@ -165,14 +154,11 @@ export function FolderPage({
         })()
         : (teamDirPath || folderPath);
 
-    const [localRelPath, setLocalRelPath] = useState<string | null>(null);
-    const [teamRelPath, setTeamRelPath] = useState<string | null>(null);
+    const localRelPath = initialRelativePath;
+    const destination = organizationDestination(vaultPath);
+    const teamRelPath = destination ? initialRelativePath : null;
     const [teamDirectoryId, setTeamDirectoryId] = useState<string | null>(null);
     const [providerChoice, setProviderChoice] = useState<ProviderChoice>('local');
-    const [resolving, setResolving] = useState(true);
-    
-    // 是否加入了团队（具有 Team Vault ID）
-    const hasTeamVault = !!useSessionStore.getState().teamVaultId;
 
     // ── 目录任务概览 ──
     const [taskBoardLoading, setTaskBoardLoading] = useState(false);
@@ -184,170 +170,20 @@ export function FolderPage({
     const [showAllCurrentTasks, setShowAllCurrentTasks] = useState(false);
     const [expandedTaskLists, setExpandedTaskLists] = useState<Record<string, boolean>>({});
 
-    // 使目录空间映射能够响应 Promote 后立即重新解析
-    const [refreshKey, setRefreshKey] = useState(0);
     useEffect(() => {
-        const handleRefresh = () => setRefreshKey(prev => prev + 1);
-        window.addEventListener('team:directories-changed', handleRefresh);
-        return () => window.removeEventListener('team:directories-changed', handleRefresh);
-    }, []);
-
-    // 解析跨空间映射
-    useEffect(() => {
-        let isMounted = true;
-        (async () => {
-            setResolving(true);
-            try {
-                const { readTextFile, exists } = await import('@tauri-apps/plugin-fs');
-                let foundLocal = mode === 'personal' ? initialRelativePath : null;
-                let foundTeam = mode === 'team' ? initialRelativePath : null;
-                let foundTeamDirectoryId: string | null = null;
-
-                try {
-                    let v3Mappings: TeamDirectoryMappingEntry[] = [];
-                    try {
-                        const rawV3 = await readTextFile(`${vaultPath}/.slash/team_directory_mappings.json`);
-                        const dataV3 = JSON.parse(rawV3);
-                        for (const team of Object.values(dataV3?.teams || {}) as Array<any>) {
-                            for (const entry of Object.values(team?.directories || {}) as TeamDirectoryMappingEntry[]) {
-                                if (entry?.status === 'active' && entry.local_path && entry.remote_path) {
-                                    v3Mappings.push(entry);
-                                }
-                            }
-                        }
-                    } catch {
-                        // v3 mapping is optional for legacy vaults.
-                    }
-
-                    const normalizedInitialPath = normalizeRelPath(initialRelativePath);
-
-                    for (const entry of v3Mappings) {
-                        const localPath = entry.local_path ? normalizeRelPath(entry.local_path) : null;
-                        const remotePath = entry.remote_path ? normalizeRelPath(entry.remote_path) : null;
-                        if (!localPath || !remotePath) continue;
-                        if (mode === 'personal') {
-                            if (localPath === normalizedInitialPath) {
-                                foundTeam = remotePath;
-                                foundTeamDirectoryId = entry.directory_id || null;
-                                break;
-                            }
-                        } else {
-                            if (remotePath === normalizedInitialPath) {
-                                foundLocal = localPath;
-                                foundTeamDirectoryId = entry.directory_id || null;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!foundTeamDirectoryId) {
-                        for (const entry of v3Mappings) {
-                            const localPath = entry.local_path ? normalizeRelPath(entry.local_path) : null;
-                            const remotePath = entry.remote_path ? normalizeRelPath(entry.remote_path) : null;
-                            if (!localPath || !remotePath) continue;
-                            if (mode === 'personal') {
-                                if (!foundTeam && normalizedInitialPath.startsWith(`${localPath}/`)) {
-                                    const suffix = normalizedInitialPath.slice(localPath.length);
-                                    foundTeam = `${remotePath}${suffix}`;
-                                    // 子目录可以继承父 mapping 的路径关系，但不能继承父 directory_id。
-                                    foundTeamDirectoryId = null;
-                                    break;
-                                }
-                            } else if (!foundLocal && normalizedInitialPath.startsWith(`${remotePath}/`)) {
-                                const suffix = normalizedInitialPath.slice(remotePath.length);
-                                foundLocal = `${localPath}${suffix}`;
-                                // 子目录可以继承父 mapping 的路径关系，但不能继承父 directory_id。
-                                foundTeamDirectoryId = null;
-                                break;
-                            }
-                        }
-                    }
-
-                    const raw = await readTextFile(`${vaultPath}/.slash/team_path_mappings.json`);
-                    const data = JSON.parse(raw);
-
-                    let allMappings: Record<string, string> = {};
-                    if (data.teams) {
-                        for (const teamId of Object.keys(data.teams)) {
-                            Object.assign(allMappings, data.teams[teamId]);
-                        }
-                    } else if (data.mappings) {
-                        allMappings = data.mappings;
-                    } else {
-                        allMappings = data;
-                    }
-
-                    if (mode === 'personal') {
-                        // 以个人为起点，查找有无映射到团队 (source -> target)
-                        for (const [source, target] of Object.entries(allMappings)) {
-                            if (source === initialRelativePath) {
-                                foundTeam = target;
-                                break;
-                            }
-                            if (initialRelativePath.startsWith(source + '/')) {
-                                const suffix = initialRelativePath.slice(source.length);
-                                foundTeam = target + suffix;
-                                break;
-                            }
-                        }
-                    } else {
-                        // 以团队为起点，查找有无映射到个人 (source -> target)
-                        for (const [source, target] of Object.entries(allMappings)) {
-                            if (target === initialRelativePath) {
-                                foundLocal = source;
-                                break;
-                            }
-                            if (initialRelativePath.startsWith(target + '/')) {
-                                const suffix = initialRelativePath.slice(target.length);
-                                foundLocal = source + suffix;
-                                break;
-                            }
-                        }
-                    }
-                } catch {
-                    // 没有映射文件或解析失败
-                }
-
-                // PARA 根目录双向映射 Fallback（仅限 PARA 根目录精确匹配）
-                // ⚠️ 子目录不走 fallback 推断！必须依赖 team_path_mappings.json 中的显式记录。
-                // 否则同名子目录（如删除后重建的 A1）会被强行接管前朝的团队身份与遗产。
-                if (mode === 'personal' && !foundTeam) {
-                    // 个人 → 团队：如 01_Projects → 01_PROJECTS（仅根级精确匹配）
-                    for (const [personal, team] of Object.entries(PARA_PERSONAL_TO_TEAM)) {
-                        if (initialRelativePath === personal) {
-                            foundTeam = team;
-                            break;
-                        }
-                    }
-                }
-                if (mode === 'team' && !foundLocal) {
-                    // 团队 → 个人：如 01_PROJECTS → 01_Projects
-                    for (const [team, personal] of Object.entries(PARA_TEAM_TO_PERSONAL)) {
-                        if (initialRelativePath === team || initialRelativePath.startsWith(team + '/')) {
-                            const suffix = initialRelativePath === team ? '' : initialRelativePath.slice(team.length);
-                            const candidate = personal + suffix;
-                            const localDir = `${vaultPath}/${candidate}`;
-                            if (await exists(localDir)) {
-                                foundLocal = candidate;
-                            }
-                            break;
-                        }
-                    }
-                }
-
-                if (isMounted) {
-                    setLocalRelPath(foundLocal);
-                    setTeamRelPath(foundTeam);
-                    setTeamDirectoryId(foundTeam ? foundTeamDirectoryId : null);
-                }
-            } catch (e) {
-                console.error('[FolderPage] Failed to resolve path mappings:', e);
-            } finally {
-                if (isMounted) setResolving(false);
-            }
-        })();
-        return () => { isMounted = false; };
-    }, [initialRelativePath, mode, vaultPath, refreshKey]);
+        let current = true;
+        setTeamDirectoryId(null);
+        const config = syncService.getConfig();
+        if (destination && config && teamRelPath) {
+            teamService.getMyScope(config.serverUrl, config.accessToken, destination.vaultId).then(scope => {
+                if (!current || scope.vault_id !== destination.vaultId) return;
+                const directory = [...(scope.registered_dirs ?? []), ...scope.scope_dirs, ...scope.managed_scope_dirs].find(
+                    entry => normalizeRelPath(entry.directory_path) === normalizeRelPath(teamRelPath));
+                setTeamDirectoryId(directory?.directory_id ?? null);
+            }).catch(() => {});
+        }
+        return () => { current = false; };
+    }, [destination, teamRelPath]);
 
     const resolvedLocalAbsPath = localRelPath ? `${vaultPath}/${localRelPath}` : folderPath;
 
@@ -454,10 +290,8 @@ export function FolderPage({
     }, [resolvedLocalAbsPath, localRelPath]);
 
     useEffect(() => {
-        if (!resolving) {
-            loadConfig();
-        }
-    }, [loadConfig, resolving]);
+        void loadConfig();
+    }, [loadConfig]);
 
     const handleProviderChange = async (val: ProviderChoice) => {
         if (!localRelPath) return;
@@ -499,7 +333,7 @@ export function FolderPage({
                 </div>
                 <div id="folder-page-header-actions" className="flex items-center gap-3">
                     {/* AI Config switch (个人空间) */}
-                    {isPersonal && localRelPath && !resolving && (
+                    {isPersonal && localRelPath && (
                         <div className="flex items-center gap-2 hover:bg-zinc-100/50 dark:hover:bg-white/5 pl-3 pr-2 py-1.5 rounded-full transition-colors" title={t('folder.inherit_hint', '子文件夹无配置时将继承父文件夹的配置')}>
                             <Bot size={14} className={cn(providerChoice === 'online' ? 'text-indigo-500 dark:text-blue-400' : 'text-zinc-400')} />
                             <span className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
@@ -526,12 +360,6 @@ export function FolderPage({
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto custom-scrollbar">
-                {resolving ? (
-                    <div className="flex items-center justify-center h-32 text-zinc-400">
-                        <Loader2 size={20} className="animate-spin mr-2" />
-                        {t('common.loading', 'Loading...')}
-                    </div>
-                ) : (
                     <div className="flex flex-col">
                         {/* 1. Folder Task Board */}
                         {showTaskBoard && (
@@ -755,7 +583,7 @@ export function FolderPage({
                         )}
 
                         {/* 2. Team Collaboration (如果有团队映射) */}
-                        {teamRelPath && hasTeamVault && (
+                        {teamRelPath && destination && (
                             <div className="p-6">
                                 <TeamDirPanel
                                     directoryPath={teamRelPath}
@@ -764,7 +592,6 @@ export function FolderPage({
                             </div>
                         )}
                     </div>
-                )}
             </div>
         </div>
     );

@@ -1,3 +1,4 @@
+import { organizationDestination } from '@/core/vault/serverRequests';
 /**
  * AutoSyncManager — 自动同步管理器（单例）
  *
@@ -39,7 +40,7 @@ const TEAM_REMOTE_POLL_MS = 30_000; // 团队远端变化兜底：事件只做�
 const STARTUP_DELAY_MS = 3000;   // 启动后 3s 首次同步
 const FOREGROUND_MIN_GAP_MS = 60_000; // 前台恢复最小间隔 60s
 const COLLAB_POLL_MS = 10_000;   // 协作活动轮询间隔 10s，删除/授权等结构事件需要更快收敛
-const COLLAB_CONSUMED_SEQ_KEY = 'slash_collab_consumed_seq'; // 本地热缓存，丢失可从服务端恢复
+
 
 // ============================================================
 // AutoSyncManager
@@ -113,8 +114,10 @@ class AutoSyncManager {
             return;
         }
 
-        // ★ 新增：启动时主动发现团队归属，确保 team_sync_state.json 存在
-        await this.ensureTeamDiscovery();
+        // Restore the registered organization for this root.
+        if (!this.enabled || this.vaultPath !== vaultPath) return;
+        await this.restoreBoundTeam();
+        if (!this.enabled || this.vaultPath !== vaultPath) return;
 
         // 注册所有触发器
         await this.setupFileChangeListener();
@@ -192,64 +195,11 @@ class AutoSyncManager {
         }
     }
 
-    /**
-     * 启动时主动查询服务端，确认当前用户是否属于某个团队。
-     * 如果是，则确保本地 team_sync_state.json 存在（被邀成员首次同步必需）。
-     * 同时恢复 useSessionStore 中的团队信息（内存态，重启后会丢失）。
-     */
-    private async ensureTeamDiscovery(): Promise<boolean> {
-        if (!this.vaultPath) return false;
-        const config = syncService.getConfig();
-        if (!config) return false;
-
-        try {
-            const resp = await fetch(`${config.serverUrl}/api/server/info`, {
-                headers: { 'Authorization': `Bearer ${config.accessToken}` },
-            });
-            if (!resp.ok) return false;
-
-            const info = await resp.json();
-
-            // 🛡️ 极致短路保护：优先服从本地 SessionStore 中绑定的当前团队 ID，杜绝被 info.team_vault_id 覆盖！
-            const currentTeamId = useSessionStore.getState().teamVaultId;
-            const teamVaultId = currentTeamId || info.team_vault_id;
-            const teamVaultName = currentTeamId ? (useSessionStore.getState().teamVaultName || info.team_name || undefined) : (info.team_name || undefined);
-
-            if (!teamVaultId) return false;
-
-            // 🛡️ 多团队强物理隔离保护：
-            // 只有当当前仓库物理根目录下本身就含有团队同步状态或团队目录映射时，
-            // 才能去更新和写入。如果是完全干净的未绑定任何团队的新个人仓库，绝对禁止强制创建 team_sync_state.json，
-            // 保证其纯净的个人库属性不被任何全局 Session 会话污染。
-            const { exists } = await import('@tauri-apps/plugin-fs');
-            const hasState = await exists(`${this.vaultPath}/.slash/team_sync_state.json`);
-            const hasLegacyMappings = await exists(`${this.vaultPath}/.slash/team_path_mappings.json`);
-            const hasDirectoryMappings = await exists(`${this.vaultPath}/.slash/team_directory_mappings.json`);
-            const hasMappings = hasLegacyMappings || hasDirectoryMappings;
-
-            if (hasState || hasMappings) {
-                // 1. 确保本地 team_sync_state.json 存在
-                await invoke('ensure_team_sync_state', {
-                    vaultPath: this.vaultPath,
-                    teamVaultId,
-                });
-            } else {
-                console.log(`[AutoSync] Skip ensuring team sync state for personal vault: ${this.vaultPath}`);
-            }
-
-            // 2. 恢复 useSessionStore 内存态（若确实需要更新或从未发现过）
-            if (currentTeamId !== teamVaultId) {
-                useSessionStore.getState().setTeamInfo({
-                    teamVaultId,
-                    teamVaultName,
-                });
-                console.log(`[AutoSync] Team discovered & synced: ${teamVaultId}`);
-            }
-            return true;
-        } catch (e) {
-            console.warn('[AutoSync] Team discovery failed (non-blocking):', e);
-            return false;
-        }
+    private async restoreBoundTeam(): Promise<boolean> {
+        const dest = organizationDestination(this.vaultPath);
+        if (!dest || !syncService.getConfig()) return false;
+        useSessionStore.getState().setTeamInfo({teamVaultId: dest.vaultId, teamVaultName: dest.teamName});
+        return true;
     }
 
     /** 查询协作活动，dispatch collab:new-events
@@ -259,27 +209,31 @@ class AutoSyncManager {
      * - 游标单调递增，避免时钟漂移、重复拉取等问题
      */
     private async checkCollabActivity() {
+        if (!this.enabled) return;
+        const root = this.vaultPath;
         let teamVaultId = useSessionStore.getState().teamVaultId;
         if (!teamVaultId) {
-            await this.ensureTeamDiscovery();
+            await this.restoreBoundTeam();
             teamVaultId = useSessionStore.getState().teamVaultId;
         }
-        if (!teamVaultId) return;
+        if (!teamVaultId || organizationDestination(root)?.vaultId !== teamVaultId) return;
+        const cursorKey = JSON.stringify([root,teamVaultId,"collabCursor"]);
 
         try {
             const { collabService } = await import('@/services/CollabService');
 
             // 1. 从本地热缓存读 seq（避免每次 RTT）
-            let consumedSeq = parseInt(localStorage.getItem(COLLAB_CONSUMED_SEQ_KEY) || '-1', 10);
+            let consumedSeq = parseInt(localStorage.getItem(cursorKey) || '-1', 10);
             if (consumedSeq < 0) {
                 // 热缓存丢失（清 localStorage 或首次）→ 从服务端恢复
                 consumedSeq = await collabService.getCursor(teamVaultId);
-                localStorage.setItem(COLLAB_CONSUMED_SEQ_KEY, String(consumedSeq));
+                localStorage.setItem(cursorKey, String(consumedSeq));
             }
 
             // 2. 增量拉取新事件（幂等，after_seq 保证不重复）
             const { events, max_seq } = await collabService.getEvents(teamVaultId, consumedSeq);
 
+            if (!this.enabled || this.vaultPath !== root) return;
             if (events.length > 0) {
                 if (events.some((ev: any) => ev.kind === 'file_trashed')) {
                     this.requestSync('file_trashed');
@@ -290,56 +244,17 @@ class AutoSyncManager {
                     detail: { events },
                 }));
 
-                // Phase 7: Reverse mapping for Team Solo mode (Absolute local paths)
-                let mappings: Record<string, string> = {};
-                try {
-                    const vaultRoot = localStorage.getItem('slash_vault_path');
-                    if (vaultRoot) {
-                        const { readTextFile } = await import('@tauri-apps/plugin-fs');
-                        const { useSessionStore } = await import('@/stores/useSessionStore');
-                        const teamId = useSessionStore.getState().teamVaultId;
-
-                        try {
-                            const raw = await readTextFile(`${vaultRoot}/.slash/team_directory_mappings.json`);
-                            const data = JSON.parse(raw);
-                            const directories = teamId ? data?.teams?.[teamId]?.directories : undefined;
-                            if (directories && typeof directories === 'object') {
-                                for (const mapping of Object.values(directories) as Array<any>) {
-                                    if (mapping?.status !== 'active') continue;
-                                    if (typeof mapping.local_path === 'string' && typeof mapping.remote_path === 'string') {
-                                        mappings[mapping.local_path] = mapping.remote_path;
-                                    }
-                                }
-                            }
-                        } catch { }
-
-                        try {
-                            const raw = await readTextFile(`${vaultRoot}/.slash/team_path_mappings.json`);
-                            const data = JSON.parse(raw);
-                            if (data.teams) {
-                                if (teamId && data.teams[teamId]) {
-                                    Object.assign(mappings, data.teams[teamId]);
-                                }
-                            } else {
-                                Object.assign(mappings, data.mappings || data);
-                            }
-                        } catch {
-                            // Suppress read errors if legacy mappings missing.
-                        }
-                    }
-                } catch { /* Suppress read errors if mappings missing */ }
-
                 // Process specific event kinds like task_toggle to update editor DOM
                 events.forEach((ev: any) => {
                     // ── folder_joined：Admin 刚给我授予了目录权限，立即同步拉取 ──
                     if (ev.kind === 'folder_joined') {
                         console.log('[AutoSync] folder_joined received, triggering immediate sync & sidebar refresh');
-                        this.ensureTeamDiscovery().finally(() => {
+                        if (organizationDestination(root)?.vaultId === teamVaultId) {
                             // 触发一次全量同步，拉取新目录及其文件
                             this.requestSync('folder_joined');
                             // 通知侧边栏树重建（让新目录立即可见）
                             window.dispatchEvent(new CustomEvent('vault:refresh'));
-                        });
+                        }
                         return;
                     }
 
@@ -385,23 +300,7 @@ class AutoSyncManager {
                             const noteIdTeam = `__team__/${ev.file_path}`;
                             
                             // 2. Team Solo raw absolute path
-                            let absolutePath = null;
-                            const normFilePath = normalizePath(ev.file_path);
-                            const firstDir = normFilePath.split('/')[0];
-                            const reverseMappedDir = Object.keys(mappings).find(key => 
-                                mappings[key] === firstDir // Match root directory PARA map
-                            );
-                            
-                            if (reverseMappedDir) {
-                                const vaultRoot = localStorage.getItem('slash_vault_path') || '';
-                                // Reconstruct absolute path
-                                const localRelPath = normFilePath.replace(firstDir, reverseMappedDir);
-                                absolutePath = `${vaultRoot}/${localRelPath}`;
-                            } else {
-                                // Fallback if no exact match but we still try absolute vault injection
-                                const vaultRoot = localStorage.getItem('slash_vault_path') || '';
-                                absolutePath = `${vaultRoot}/${ev.file_path}`;
-                            }
+                            const absolutePath = root + '/' + normalizePath(ev.file_path);
 
                             const fireToggle = (path: string) => {
                                 window.dispatchEvent(new CustomEvent('slash:remote-task-toggle', {
@@ -427,7 +326,7 @@ class AutoSyncManager {
 
             // 4. 游标前进（本地立即更新，服务端异步写）
             if (max_seq > consumedSeq) {
-                localStorage.setItem(COLLAB_CONSUMED_SEQ_KEY, String(max_seq));
+                localStorage.setItem(cursorKey, String(max_seq));
                 collabService.updateCursor(teamVaultId, max_seq); // 非阻塞
             }
         } catch { /* 静默忽略，不影响主流程 */ }
@@ -437,6 +336,7 @@ class AutoSyncManager {
     stop() {
 
         this.enabled = false;
+        this.vaultPath = null;
         this.dirtyQueue.clear();
 
         if (this.debounceTimer) {
@@ -478,29 +378,6 @@ class AutoSyncManager {
         this.dirtyQueue.add(relativePath);
 
         this.scheduleSync('file_change');
-    }
-
-    /** Promote 操作前暂停 auto-sync（避免竞态写 team_sync_state） */
-    async pauseForPromote() {
-        // 等待进行中的 sync 完成（最多 15s）
-        const maxWait = 15_000;
-        const start = Date.now();
-        while (this.isSyncing && Date.now() - start < maxWait) {
-            await new Promise(r => setTimeout(r, 200));
-        }
-        this.syncCooldownUntil = Date.now() + 30_000; // 30s 冷却
-        if (this.debounceTimer) {
-            clearTimeout(this.debounceTimer);
-            this.debounceTimer = null;
-        }
-    }
-
-    /** Promote 完成后恢复 auto-sync 并立即触发一次同步 */
-    resumeAfterPromote() {
-        this.syncCooldownUntil = 0;
-        if (this.enabled) {
-            this.requestSync('post_promote');
-        }
     }
 
     /** 设置当前编辑中的文件路径（Pull 时跳过） */
@@ -772,12 +649,6 @@ class AutoSyncManager {
         }, DEBOUNCE_MS);
     }
 
-    /**
-     * G-4: 个人空间团队目录变更自动 Push 到团队空间
-     * 读取 team_path_mappings.json，对每个映射执行 pushDirectoryToTeam
-     */
-    // G-4 syncTeamDirectories 已废弃：sync_team_full 已内置完整的 team push/pull
-
     /** 请求一次同步（防并发） */
     private requestSync(reason: string) {
         if (this.isSyncing) {
@@ -789,10 +660,14 @@ class AutoSyncManager {
     }
 
     /** 执行一次同步 */
-    private async executeSync(reason: string): Promise<void> {
+    private async executeSync(_reason: string): Promise<void> {
         if (!this.vaultPath || this.isSyncing) return;
         if (!syncService.isConfigured()) return;
 
+        const root = this.vaultPath;
+        const destination = organizationDestination(root);
+        if (!destination) return;
+        const current = () => this.enabled && this.vaultPath === root && organizationDestination(root) === destination;
         this.isSyncing = true;
         this.pendingSync = false;
         this.updateStatus('syncing');
@@ -817,20 +692,20 @@ class AutoSyncManager {
             }
 
             // 始终保护编辑中文件，防止 Pull 覆盖正在编辑的内容
+            if (!current()) return;
             const editingPath = this.getEditingRelativePath();
             if (!useSessionStore.getState().teamVaultId) {
-                await this.ensureTeamDiscovery();
+                await this.restoreBoundTeam();
             }
             // 团队显示名：团队同步 Push 时注入 Editor 字段到 YAML frontmatter
             const editorName = useSessionStore.getState().displayName || undefined;
 
-            const result = reason === 'team_remote_poll'
-                ? await syncService.syncTeamVault(this.vaultPath, editingPath, editorName)
-                : await syncService.syncVault(this.vaultPath, editingPath, editorName);
-            
+            if (!current()) return;
+            const result = await syncService.syncTeamVault(root, editingPath, editorName);
+
             // 🛡️ App 生命周期防御：如果同步期间 manager 被 stop了（如切换仓库），
             // 则放弃后续状态更新与事件派发，防止 Callback Warning 与状态污染。
-            if (!this.enabled) {
+            if (!current()) {
                 console.warn('[AutoSync] Sync result ignored because manager was stopped.');
                 return;
             }
@@ -848,6 +723,7 @@ class AutoSyncManager {
             // Handle global maintenance mode status from sync response
             if (typeof result.is_maintenance === 'boolean') {
                 import('@/stores/useSessionStore').then(({ useSessionStore }) => {
+                    if (!current()) return;
                     const currentState = useSessionStore.getState();
                     
                     if (result.is_maintenance) {
@@ -900,8 +776,9 @@ class AutoSyncManager {
                 const sinceTs = this.lastSyncTime ? this.lastSyncTime - 60_000 : 0; // 多往前 1min 容错
                 if (teamVaultId && sinceTs > 0) {
                     import('@/services/AnnotationService').then(({ annotationService }) => {
+                        if (!current()) return;
                         annotationService.getCollabActivity(teamVaultId, sinceTs).then(activityPaths => {
-                            if (activityPaths.length > 0) {
+                            if (current() && activityPaths.length > 0) {
                                 window.dispatchEvent(new CustomEvent('collab:new-events', {
                                     detail: { paths: activityPaths },
                                 }));
@@ -939,6 +816,7 @@ class AutoSyncManager {
             }
 
             await taskScanPromise;
+            if (!current()) return;
 
             const hasMeaningfulSyncChange =
                 filesPulled > 0
@@ -967,6 +845,7 @@ class AutoSyncManager {
                 }
             }, 3000);
         } catch (err) {
+            if (!current()) return;
             const errorMsg = String(err);
 
             // 区分网络错误 vs 服务器错误
@@ -992,13 +871,14 @@ class AutoSyncManager {
 
                 // 5 秒后恢复 idle
                 setTimeout(() => {
-                    if (this.currentStatus === 'error') {
+                    if (current() && this.currentStatus === 'error') {
                         this.updateStatus('idle');
                     }
                 }, 5000);
             }
         } finally {
             this.isSyncing = false;
+            if (!current()) return;
 
             // vault:refresh 防循环：pull 会触发结构变更通知，短暂冷却防止重复 structural sync
             this.syncCooldownUntil = Date.now() + 500;

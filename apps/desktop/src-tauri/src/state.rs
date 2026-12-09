@@ -15,11 +15,11 @@ use crate::core::watcher::FileWatcher;
 // ============================================================================
 
 /// Database state managed by Tauri
-pub struct DbStateWrapper(pub DbState);
+pub struct DbStateWrapper(pub DbState, pub Mutex<Option<String>>);
 
 impl Default for DbStateWrapper {
     fn default() -> Self {
-        DbStateWrapper(DbState::default())
+        DbStateWrapper(DbState::default(), Mutex::new(None))
     }
 }
 
@@ -31,6 +31,7 @@ pub struct SessionStore {
     pub active_user_id: Option<String>,
     pub active_server_url: Option<String>,
     pub cached_access_token: Option<String>,
+    pub transfer_root: Option<std::path::PathBuf>,
 }
 
 impl Default for SessionStore {
@@ -39,6 +40,7 @@ impl Default for SessionStore {
             active_user_id: None,
             active_server_url: None,
             cached_access_token: None,
+            transfer_root: None,
         }
     }
 }
@@ -100,6 +102,9 @@ impl Default for SyncCapabilitiesState {
 // ============================================================================
 
 /// 后台传输调度器的 Notify 句柄，用于 enqueue 后主动唤醒 scheduler
+#[derive(Default)]
+pub struct TransferSchedulerState(pub Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
+
 pub struct TransferNotifyState(pub Arc<tokio::sync::Notify>);
 
 impl Default for TransferNotifyState {

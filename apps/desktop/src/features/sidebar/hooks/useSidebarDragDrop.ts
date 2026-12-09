@@ -109,7 +109,7 @@ export function useSidebarDragDrop({
         if (draggedItem.path === dropTarget.path) return;
 
         // 团队目录内的本地树拖拽必须走 Team API，由服务端按 Owner/editor 规则裁决。
-        if (hasTeamVault && teamDirectories.size > 0) {
+        if (hasTeamVault) {
             const teamMoveResult = await moveTeamMappedItemFromLocalTree({
                 rootDir,
                 sourcePath: draggedItem.path,
@@ -118,6 +118,7 @@ export function useSidebarDragDrop({
                 teamDirectories,
                 t,
             });
+            if (!teamMoveResult.handled) return;
             if (teamMoveResult.handled) {
                 if (teamMoveResult.newPath && draggedItem.path.endsWith('.md')) {
                     onNoteRenamed?.(draggedItem.path, teamMoveResult.newPath);

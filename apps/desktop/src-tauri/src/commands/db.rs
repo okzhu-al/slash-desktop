@@ -1,7 +1,7 @@
 use crate::state::{DbStateWrapper, WatcherState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State};
 use walkdir::WalkDir;
 
 // --- PARA ---
@@ -21,6 +21,7 @@ const PARA_FOLDERS: &[&str] = &[
 pub fn ensure_para_structure(vault_path: String) -> Result<Vec<String>, String> {
     let vault = Path::new(&vault_path);
 
+    crate::vault_open::writable(vault)?;
     if !vault.exists() {
         return Err(format!("Vault path does not exist: {}", vault_path));
     }
@@ -57,21 +58,25 @@ pub fn ensure_para_structure(vault_path: String) -> Result<Vec<String>, String> 
 // --- Database & Watcher ---
 
 #[tauri::command]
-pub fn init_db(vault_path: String, db_state: State<DbStateWrapper>) -> Result<String, String> {
+pub async fn init_db(vault_path: String, db_state: State<'_, DbStateWrapper>, app: tauri::AppHandle) -> Result<String, String> {
     let path = Path::new(&vault_path);
+    let _work = crate::vault_open::WORK.write().await;
+    let destination = crate::vault_service::destination(path)?;
+    let key = crate::vault_open::directory_key(path).map_err(|e| e.to_string())?;
+    if db_state.1.lock().unwrap().as_ref() != Some(&key) {
+        crate::core::transfer_manager::TransferManager::stop_scheduler(&app);
+        *app.state::<crate::state::SessionStateWrapper>().0.lock().unwrap() = Default::default();
+    }
     db_state.0.init(path).map_err(|e| e.to_string())?;
+    *db_state.1.lock().unwrap() = Some(key);
     log::info!("🔌 [DB] Initialized database connection for vault: {}", path.display());
 
-    // Phase 6: 崩溃恢复 — 将 transfer_queue 中残留的 active 任务重置为 pending
-    if let Ok(conn_guard) = db_state.0.connection.lock() {
-        if let Some(conn) = conn_guard.as_ref() {
-            match crate::core::transfer_manager::TransferManager::recover_active_tasks(conn) {
-                Ok(n) => { if n > 0 { log::info!("[init_db] Phase 6: recovered {} stale transfer tasks", n); } }
-                Err(e) => log::error!("[init_db] Phase 6: transfer recovery failed: {}", e),
-            }
+    if let Some(org) = destination {
+        if let Some(conn) = db_state.0.connection.lock().unwrap().as_ref() {
+            crate::core::transfer_manager::TransferManager::recover_active_tasks(conn, &org.vault_id)?;
         }
+        crate::core::transfer_manager::TransferManager::start_scheduler(app);
     }
-
     Ok(format!(
         "Database initialized at {}",
         crate::core::db::DbState::db_path(path).display()
@@ -79,13 +84,15 @@ pub fn init_db(vault_path: String, db_state: State<DbStateWrapper>) -> Result<St
 }
 
 #[tauri::command]
-pub fn start_watcher(
+pub async fn start_watcher(
     vault_path: String,
-    _db_state: State<DbStateWrapper>,
-    watcher_state: State<WatcherState>,
+    db_state: State<'_, DbStateWrapper>,
+    watcher_state: State<'_, WatcherState>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
+    let _work = crate::vault_open::WORK.read().await;
     let path = PathBuf::from(&vault_path);
+    if crate::vault_open::active_root(&db_state)? != path { return Err("Vault session changed".into()); }
 
     // Create Arc for DbState (watcher needs its own connection for thread safety)
     let db_state_arc = Arc::new(crate::core::db::DbState::default());
@@ -105,10 +112,18 @@ pub fn start_watcher(
 }
 
 #[tauri::command]
-pub fn close_db(
-    db_state: State<DbStateWrapper>,
-    watcher_state: State<WatcherState>,
+pub async fn close_db(
+    app: tauri::AppHandle,
+    vault_path: Option<String>,
+    db_state: State<'_, DbStateWrapper>,
+    watcher_state: State<'_, WatcherState>,
 ) -> Result<(), String> {
+    let _work = crate::vault_open::WORK.write().await;
+    if let Some(expected) = vault_path {
+        if db_state.0.vault_path.lock().unwrap().as_deref() != Some(Path::new(&expected)) { return Ok(()); }
+    }
+    crate::core::transfer_manager::TransferManager::stop_scheduler(&app);
+    *app.state::<crate::state::SessionStateWrapper>().0.lock().unwrap() = Default::default();
     // Explicitly release and drop the file watcher instance to avoid locking DB and thread leakage
     let mut guard = watcher_state.0.lock().unwrap();
     if let Some(_watcher) = guard.take() {

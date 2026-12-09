@@ -16,8 +16,7 @@ use super::client::SyncClient;
 use super::helpers::collect_mapped_files_for_push;
 use super::helpers::filter_oversized_assets;
 use super::path_mapping::{
-    normalize_prefix, resolve_team_pull_path, TeamDirectoryMappingsFile, TeamFileMappingsFile,
-    TeamPathMappingsFile, PARA_TEAM_TO_PERSONAL,
+    normalize_prefix, resolve_team_pull_path, TeamFileMappingsFile,
 };
 use super::state::{
     expire_edit_session_if_idle, load_unified_state, make_edit_session_id, save_unified_state,
@@ -71,7 +70,9 @@ impl Drop for TeamSyncingGuard {
 
 /// 检查 server 连接状态
 #[tauri::command]
-pub async fn check_sync_connection(server_url: String) -> Result<bool, String> {
+pub async fn check_sync_connection(db: tauri::State<'_, crate::state::DbStateWrapper>, server_url: String) -> Result<bool, String> {
+    let _work = crate::vault_open::WORK.read().await;
+    crate::vault_service::authorize(&db, Some(&server_url), None)?;
     let sync_client = SyncClient::with_timeout(&server_url, "", 5)?;
     sync_client.check_health().await
 }
@@ -88,6 +89,12 @@ pub async fn sync_team_vault(
     editing_paths: Option<Vec<String>>,
     #[allow(unused_variables)] editor_name: Option<String>,
 ) -> Result<SyncResult, String> {
+    static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _sync = SYNC.lock().await;
+    let _work = crate::vault_open::WORK.read().await;
+    let active = crate::vault_open::active_root(tauri::Manager::state::<crate::state::DbStateWrapper>(&app).inner())?;
+    if active != std::path::Path::new(&vault_path) { return Err("Vault session changed".into()); }
+    crate::vault_service::organization(&active, Some(&server_url), None)?;
     let _guard = TeamSyncingGuard::new(app.clone());
     let editing_set: std::collections::HashSet<String> =
         editing_paths.unwrap_or_default().into_iter().collect();
@@ -102,6 +109,7 @@ pub async fn sync_team_vault(
         use tauri::Manager;
         let session = app.state::<crate::state::SessionStateWrapper>();
         let mut s = session.0.lock().unwrap();
+        s.transfer_root = Some(root.clone());
         s.active_server_url = Some(server_url.clone());
         s.cached_access_token = Some(access_token.clone());
     }
@@ -115,20 +123,7 @@ pub async fn sync_team_vault(
         is_maintenance,
         maintenance_started_at,
         _caps,
-    ) = match sync_team_full(app.clone(), &sync_client, &root, &editing_set).await {
-        Ok(res) => res,
-        Err(e) => {
-            log::error!("[TeamSync] Failed: {e}");
-            if e.contains("401")
-                || e.contains("Unauthorized")
-                || e.contains("403")
-                || e.contains("Forbidden")
-            {
-                return Err(e);
-            }
-            (0, 0, vec![], vec![], vec![], false, None, None)
-        }
-    };
+    ) = sync_team_full(app.clone(), &sync_client, &root, &editing_set).await?;
 
     let should_refresh_vault = files_pushed > 0
         || files_pulled > 0
@@ -194,14 +189,8 @@ pub(super) async fn sync_team_full(
     ),
     String,
 > {
-    // 降维为单团队模式：我们仅认当前本地所挂载的那个合法团队空间
-    let known_vault_id = read_known_team_vault_id(root);
-
-    // 本地状态缺失时也尝试从服务端发现一次，覆盖“启动后被加入团队”的场景。
-    match known_vault_id {
-        Some(vid) => sync_team_single(app, sync_client, root, editing_set, Some(&vid)).await,
-        None => sync_team_single(app, sync_client, root, editing_set, None).await,
-    }
+    let destination = crate::vault_service::organization(root, None, None)?;
+    sync_team_single(app, sync_client, root, editing_set, Some(&destination.vault_id)).await
 }
 
 /// 单团队双向同步逻辑
@@ -224,26 +213,20 @@ async fn sync_team_single(
     ),
     String,
 > {
-    let scope = match sync_client.get_team_scope(known_vault_id).await {
-        Ok(s) => s,
-        Err(e) => {
-            // 🚨 鉴权与权限熔断错误 (401 / 403) 必须向上抛出，拒绝静默吞没！
-            if e.contains("HTTP 401") || e.contains("HTTP 403") {
-                return Err(e);
-            }
-            return Ok((0, 0, vec![], vec![], vec![], false, None, None)); // 其它网络瞬态等非致命错误可以跳过
-        }
-    };
-
+    let scope = sync_client.get_team_scope(known_vault_id).await?;
     if scope.vault_id.is_empty() {
         return Ok((0, 0, vec![], vec![], vec![], false, None, None)); // 无团队 vault
     }
 
     let team_vault_id = &scope.vault_id;
-    if known_vault_id.is_none() {
-        ensure_team_sync_state_file(root, team_vault_id)?;
-    }
+    if known_vault_id != Some(team_vault_id.as_str()) { return Err("Unexpected remote vault".into()); }
 
+    if let Some(dirs) = &scope.registered_dirs {
+        if super::organization_directories::reconcile(root, dirs)? {
+            use tauri::Emitter;
+            let _ = app.emit("vault:refresh", ());
+        }
+    }
     let active_user_id = {
         use tauri::Manager;
         let session = app.state::<crate::state::SessionStateWrapper>();
@@ -251,16 +234,26 @@ async fn sync_team_single(
         store.active_user_id.clone()
     };
 
-    // Step 2: 读取并更新路径映射
-    let (path_mappings, reverse_mappings_owned, directory_id_mappings) =
-        resolve_path_mappings(root, team_vault_id, &scope);
-    let file_mappings_path = root.join(".slash").join("team_file_mappings.json");
+    // The organization's scope already uses paths relative to this dedicated root.
+    let mut path_mappings = std::collections::HashMap::new();
+    let mut directory_id_mappings = std::collections::HashMap::new();
+    for dir in &scope.scope_dirs {
+        let path = dir.directory_path.trim_end_matches('/');
+        if path.is_empty() || path.contains(['\\', ':']) || path.split('/').any(|part| matches!(part, "" | "." | ".." | ".slash")) {
+            return Err("Invalid organization directory".into());
+        }
+        path_mappings.insert(path.to_owned(), path.to_owned());
+        if let Some(id) = &dir.directory_id {
+            directory_id_mappings.insert(path.to_owned(), id.clone());
+        }
+    }
+    let file_mappings_path = root.join(".slash").join("org-file-index.json");
     let mut file_mappings_file = TeamFileMappingsFile::load(&file_mappings_path);
     let mut file_mappings = file_mappings_file.active_for_team(team_vault_id);
     let mut file_mappings_changed = false;
 
     // 构建 target→source 反向映射（用于 Pull）
-    let reverse_mappings: std::collections::HashMap<&str, &str> = reverse_mappings_owned
+    let reverse_mappings: std::collections::HashMap<&str, &str> = path_mappings
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
@@ -301,42 +294,7 @@ async fn sync_team_single(
     // 🛡️ 冲突防御：若本地已有同名个人目录（非团队映射），先改名避让
     for src_dir in &source_dirs {
         let local_dir = root.join(src_dir);
-        if local_dir.exists() {
-            // 检查该目录是否已在 path_mappings 中（说明已是团队映射目录），
-            // 若不在，则说明是用户原有的个人目录，需要避让
-            let is_already_mapped = path_mappings.contains_key(*src_dir);
-            if !is_already_mapped {
-                // 构建避让名称：dirname（个人）
-                let dir_name = local_dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let personal_name = format!("{}（个人）", dir_name);
-                let personal_dir = local_dir.with_file_name(&personal_name);
-                if !personal_dir.exists() {
-                    match std::fs::rename(&local_dir, &personal_dir) {
-                        Ok(_) => {
-                            log::debug!(
-                                "[TeamSync] 🛡️ Renamed existing personal dir '{}' → '{}' to avoid team collision",
-                                src_dir, personal_name
-                            );
-                        }
-                        Err(e) => {
-                            log::error!(
-                                "[TeamSync] Failed to rename personal dir '{}': {e}",
-                                local_dir.display()
-                            );
-                        }
-                    }
-                } else {
-                    log::warn!(
-                        "[TeamSync] Both '{}' and '{}' exist, skipping rename",
-                        local_dir.display(),
-                        personal_dir.display()
-                    );
-                }
-            }
-        }
+        super::helpers::validate_path_in_vault(&local_dir, root)?;
         if !local_dir.exists() {
             if let Err(e) = std::fs::create_dir_all(&local_dir) {
                 log::error!(
@@ -364,7 +322,32 @@ async fn sync_team_single(
     };
 
     // Step 5: 扫描本地文件，按 source_dir 过滤并构建映射文件列表
-    let manifests = scan_directory_manifests(root, Some(max_sync_file_size));
+    let mut manifests = scan_directory_manifests(root, Some(max_sync_file_size));
+    // Older Servers may store the entire digest instead of the wire-format prefix.
+    // Compare the actual bytes before reusing that baseline in negotiation.
+    for file in &mut manifests {
+        if let Some(base) = unified_state.get(&file.relative_path) {
+            if file.content_hash.len() == 16 && base.team_hash.len() == 64
+                && base.team_hash.starts_with(&file.content_hash) {
+                use sha2::{Digest, Sha256};
+                let bytes = std::fs::read(root.join(&file.relative_path)).map_err(|e| e.to_string())?;
+                if format!("{:x}", Sha256::digest(bytes)) == base.team_hash {
+                    file.content_hash.clone_from(&base.team_hash);
+                }
+            }
+        }
+    }
+    // An inherited content-addressed attachment is local recovery material,
+    // never a new upload merely because the server lacks its old association.
+    let inherited: std::collections::HashMap<String, String> = match
+        std::fs::File::open(root.join(".slash/split-assets.json")) {
+        Ok(f) => serde_json::from_reader(f).map_err(|e| format!("Invalid migration asset inventory: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut inherited_assets: std::collections::HashSet<&str> = manifests.iter()
+        .filter(|m| inherited.get(&m.relative_path) == Some(&m.content_hash))
+        .map(|m| m.relative_path.as_str()).collect();
 
     // 🛡️ 目录级隔离：收集 managed_dirs 中的目录前缀（用于排除独立子目录的文件）
     let managed_prefixes: Vec<String> = scope
@@ -394,6 +377,11 @@ async fn sync_team_single(
             if let Ok(content) = std::fs::read(&full_path) {
                 if let Some(assets) = crate::commands::sync::helpers::extract_asset_refs(&content) {
                     for a in assets {
+                        // A new local note or subsequent change may legitimately publish
+                        // a previously inherited asset under the normal write rules.
+                        if !unified_state.get(&m.relative_path).is_some_and(|s| s.local_snapshot == m.content_hash) {
+                            inherited_assets.remove(a.relative_path.as_str());
+                        }
                         team_required_assets.insert(a.relative_path);
                     }
                 }
@@ -641,7 +629,8 @@ async fn sync_team_single(
         }
     );
 
-    let negotiate_resp = sync_client.negotiate(&negotiate_req).await?;
+    let mut negotiate_resp = sync_client.negotiate(&negotiate_req).await?;
+    negotiate_resp.server_needs.retain(|path| !inherited_assets.contains(path.as_str()));
 
     if negotiate_resp.server_needs.is_empty()
         && negotiate_resp.client_needs.is_empty()
@@ -698,24 +687,6 @@ async fn sync_team_single(
                             None
                         }
                     })
-                })
-                .or_else(|| {
-                    // 回退到 PARA 根级映射（01_PROJECTS→01_Projects 等）
-                    // Admin rename/delete 后，原目录可能已不在 scope 中，reverse_mappings 无映射
-                    PARA_TEAM_TO_PERSONAL
-                        .iter()
-                        .find_map(|(team_root, personal_root)| {
-                            let team_prefix = normalize_prefix(team_root);
-                            if deleted_team_path.starts_with(&team_prefix) {
-                                let rel = deleted_team_path
-                                    .strip_prefix(&team_prefix)
-                                    .unwrap_or(deleted_team_path);
-                                let personal_prefix = normalize_prefix(personal_root);
-                                Some(format!("{personal_prefix}{rel}"))
-                            } else {
-                                None
-                            }
-                        })
                 });
 
             if let Some(local_rel) = local_rel {
@@ -1131,7 +1102,7 @@ async fn sync_team_single(
                             && (pushed_assets.contains(m.relative_path.as_str())
                                 || !client_needs_assets.contains(m.relative_path.as_str()));
 
-                        if !is_upload_candidate {
+                        if !is_upload_candidate || inherited_assets.contains(m.relative_path.as_str()) {
                             continue;
                         }
 
@@ -1409,7 +1380,6 @@ async fn sync_team_single(
     // 已删除文件 → 清空 team_hash + local_snapshot，防止下轮重复发送 delete
     for deleted_target in &deleted_paths {
         // 反向查找本地路径
-        let mut found = false;
         for (tgt_dir, src_dir) in &reverse_mappings {
             let tgt_prefix = normalize_prefix(tgt_dir);
             if deleted_target.starts_with(&tgt_prefix) {
@@ -1422,34 +1392,9 @@ async fn sync_team_single(
                     entry.team_hash.clear();
                     entry.local_snapshot.clear();
                 }
-                found = true;
                 break;
             }
         }
-        // 🛡️ BUG-E07 Fix 5b: PARA 根级回退（T-4 purge 后 reverse_mappings 无映射时）
-        if !found {
-            for (team_root, personal_root) in PARA_TEAM_TO_PERSONAL {
-                let team_prefix = normalize_prefix(team_root);
-                if deleted_target.starts_with(&team_prefix) {
-                    let relative = deleted_target
-                        .strip_prefix(&team_prefix)
-                        .unwrap_or(deleted_target);
-                    let personal_prefix = normalize_prefix(personal_root);
-                    let local_path = format!("{personal_prefix}{relative}");
-                    if let Some(entry) = new_state.get_mut(&local_path) {
-                        log::debug!(
-                            "[TeamSync] Fix5b: PARA fallback cleared team_hash for '{}' (target='{}')",
-                            local_path, deleted_target
-                        );
-                        entry.team_hash.clear();
-                        entry.local_snapshot.clear();
-                    }
-                    break;
-                }
-            }
-        }
-        // 历史状态兼容：如果 unified_state 的 key 本身就是团队路径，
-        // 上面的本地 PARA 回退清不到对应条目，这里按 target 直接清理。
         if let Some(entry) = new_state.get_mut(deleted_target.as_str()) {
             entry.team_hash.clear();
             entry.local_snapshot.clear();
@@ -1631,450 +1576,6 @@ async fn sync_team_single(
 // ============================================================
 // 子函数（Step 6 内部拆分）
 // ============================================================
-
-/// 从 team_sync_state.json 中读取已知的团队 vault_id
-fn read_known_team_vault_id(root: &std::path::Path) -> Option<String> {
-    // 主路径：从 team_sync_state.json 读取
-    let state_path = root.join(".slash/team_sync_state.json");
-    if let Ok(raw) = std::fs::read_to_string(&state_path) {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(vid) = json.get("vault_id").and_then(|v| v.as_str()) {
-                if !vid.is_empty() {
-                    return Some(vid.to_string());
-                }
-            }
-        }
-    }
-    // Fallback：从 team_path_mappings.json 推断（取第一个团队的 vault_id）
-    let mappings_path = root.join(".slash/team_path_mappings.json");
-    let mappings = super::path_mapping::TeamPathMappingsFile::load(&mappings_path);
-    mappings.teams.keys().next().cloned()
-}
-
-/// 解析路径映射（含自动发现和持久化）
-fn resolve_path_mappings(
-    root: &std::path::Path,
-    team_vault_id: &str,
-    scope: &slash_sync_proto::TeamScopeResponse,
-) -> (
-    std::collections::HashMap<String, String>,
-    Vec<(String, String)>,
-    std::collections::HashMap<String, String>,
-) {
-    let mappings_path = root.join(".slash").join("team_path_mappings.json");
-    let mut legacy_mappings_file = TeamPathMappingsFile::load(&mappings_path);
-    let directory_mappings_path = root.join(".slash").join("team_directory_mappings.json");
-    let mut directory_mappings_file = TeamDirectoryMappingsFile::load(&directory_mappings_path);
-
-    let mut legacy_path_mappings = legacy_mappings_file
-        .teams
-        .get(team_vault_id)
-        .cloned()
-        .unwrap_or_default();
-    let mut path_mappings = directory_mappings_file.to_path_mappings(team_vault_id);
-    let mut directory_id_mappings = directory_mappings_file.to_directory_id_mappings(team_vault_id);
-
-    let scope_by_path: std::collections::HashMap<String, &slash_sync_proto::TeamScopeDir> = scope
-        .scope_dirs
-        .iter()
-        .chain(scope.managed_scope_dirs.iter())
-        .map(|sd| (sd.directory_path.trim_end_matches('/').to_string(), sd))
-        .collect();
-    let scope_by_id: std::collections::HashMap<String, &slash_sync_proto::TeamScopeDir> = scope
-        .scope_dirs
-        .iter()
-        .chain(scope.managed_scope_dirs.iter())
-        .filter_map(|sd| sd.directory_id.as_deref().map(|id| (id.to_string(), sd)))
-        .collect();
-
-    let mut directory_mappings_changed = false;
-
-    // UUID-First: directory_id is the identity; remote_path is only the current
-    // location. After a team directory rename, refresh persisted mappings before
-    // any scan/push so stale paths cannot resurrect the old directory.
-    if let Some(team) = directory_mappings_file.teams.get_mut(team_vault_id) {
-        for mapping in team.directories.values_mut() {
-            if mapping.status != "active" {
-                continue;
-            }
-            let Some(scope_dir) = scope_by_id.get(&mapping.directory_id) else {
-                continue;
-            };
-            let current_remote = scope_dir.directory_path.trim_end_matches('/').to_string();
-            if mapping.remote_path.trim_end_matches('/') != current_remote {
-                let previous_local = mapping.local_path.clone();
-                let next_local = team_path_to_personal_path(&current_remote)
-                    .unwrap_or_else(|| previous_local.clone());
-                let next_local = if next_local == previous_local {
-                    next_local
-                } else {
-                    choose_team_local_path(
-                        root,
-                        &next_local,
-                        &path_mappings,
-                        scope_dir.owner_display_name.as_deref(),
-                    )
-                };
-                if next_local != previous_local {
-                    let previous_local_dir = root.join(&previous_local);
-                    let next_local_dir = root.join(&next_local);
-                    if previous_local_dir.exists() && !next_local_dir.exists() {
-                        if let Some(parent) = next_local_dir.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        if let Err(e) = std::fs::rename(&previous_local_dir, &next_local_dir) {
-                            log::warn!(
-                                "[TeamSync] Failed to move local mapping dir '{}' → '{}': {}",
-                                previous_local,
-                                next_local,
-                                e
-                            );
-                        }
-                    }
-                    mapping.local_path = next_local;
-                }
-                log::debug!(
-                    "[TeamSync] Refreshed directory mapping path by id: {} {} → {}",
-                    mapping.directory_id,
-                    mapping.remote_path,
-                    current_remote
-                );
-                mapping.remote_path = current_remote;
-                mapping.role = scope_dir.role.clone();
-                directory_mappings_changed = true;
-            }
-        }
-    }
-    if directory_mappings_changed {
-        path_mappings = directory_mappings_file.to_path_mappings(team_vault_id);
-        directory_id_mappings = directory_mappings_file.to_directory_id_mappings(team_vault_id);
-    }
-
-    // 迁移旧 path mapping：只迁移能从 scope 里唯一拿到 directory_id 的条目。
-    for (local_path, remote_path) in &legacy_path_mappings {
-        let remote_trimmed = remote_path.trim_end_matches('/');
-        if path_mappings
-            .values()
-            .any(|target| target == remote_trimmed)
-        {
-            continue;
-        }
-        let Some(scope_dir) = scope_by_path.get(remote_trimmed) else {
-            path_mappings.insert(local_path.clone(), remote_trimmed.to_string());
-            continue;
-        };
-        let Some(directory_id) = scope_dir.directory_id.as_deref() else {
-            path_mappings.insert(local_path.clone(), remote_trimmed.to_string());
-            continue;
-        };
-
-        directory_mappings_file.upsert(
-            team_vault_id,
-            directory_id.to_string(),
-            local_path.clone(),
-            remote_trimmed.to_string(),
-            scope_dir.role.clone(),
-        );
-        path_mappings.insert(local_path.clone(), remote_trimmed.to_string());
-        directory_id_mappings.insert(local_path.clone(), directory_id.to_string());
-        directory_mappings_changed = true;
-    }
-
-    // T-3: 自动发现 scope_dirs 中的新目录，建立 PARA 反向映射。
-    // 父级团队目录 mapping 已经覆盖其子树；嵌套 scope 不能再按本地同名冲突
-    // 生成 ` - owner` 落点，否则 promote 会把自己的子目录误判成别人共享的同名目录。
-    let mut ordered_scope_dirs: Vec<&slash_sync_proto::TeamScopeDir> =
-        scope.scope_dirs.iter().collect();
-    ordered_scope_dirs.sort_by_key(|sd| {
-        let path = sd.directory_path.trim_end_matches('/');
-        (path.matches('/').count(), path.len())
-    });
-
-    for sd in ordered_scope_dirs {
-        let team_dir = sd.directory_path.trim_end_matches('/');
-        let Some(directory_id) = sd.directory_id.as_deref() else {
-            continue;
-        };
-
-        // 跳过根级 PARA 目录（T-2: 不自动映射根目录）
-        if !team_dir.contains('/') {
-            continue;
-        }
-
-        let already_mapped = path_mappings.values().any(|t| t.as_str() == team_dir);
-        if already_mapped {
-            continue;
-        }
-
-        if is_team_dir_covered_by_parent_mapping(team_dir, None, &path_mappings) {
-            log::debug!(
-                "[TeamSync] T-3 skip nested scope covered by parent mapping: {} (directory_id={})",
-                team_dir,
-                directory_id
-            );
-            continue;
-        }
-
-        for (team_prefix, personal_prefix) in PARA_TEAM_TO_PERSONAL {
-            if let Some(rest) = team_dir.strip_prefix(team_prefix) {
-                let base_personal_dir = format!("{personal_prefix}{rest}");
-                let personal_dir = choose_team_local_path(
-                    root,
-                    &base_personal_dir,
-                    &path_mappings,
-                    sd.owner_display_name.as_deref(),
-                );
-                if !path_mappings.contains_key(&personal_dir) {
-                    log::debug!(
-                        "[TeamSync] T-3 auto-mapping v3: {} → {} (directory_id={}, role={})",
-                        personal_dir,
-                        team_dir,
-                        directory_id,
-                        sd.role
-                    );
-                    directory_mappings_file.upsert(
-                        team_vault_id,
-                        directory_id.to_string(),
-                        personal_dir.clone(),
-                        team_dir.to_string(),
-                        sd.role.clone(),
-                    );
-                    path_mappings.insert(personal_dir.clone(), team_dir.to_string());
-                    directory_id_mappings.insert(personal_dir, directory_id.to_string());
-                    directory_mappings_changed = true;
-                }
-                break;
-            }
-        }
-    }
-
-    let mut mappings_changed = directory_mappings_changed;
-    let mut legacy_mappings_changed = false;
-
-    {
-        let nested_mappings_to_remove: Vec<String> = path_mappings
-            .iter()
-            .filter_map(|(source, target)| {
-                if is_team_dir_covered_by_parent_mapping(target, Some(source), &path_mappings) {
-                    Some(source.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        for src in nested_mappings_to_remove {
-            log::debug!(
-                "[TeamSync] Removing nested directory mapping covered by parent scope: {}",
-                src
-            );
-            let local_dir = root.join(&src);
-            if local_dir.is_dir() {
-                match std::fs::remove_dir(&local_dir) {
-                    Ok(_) => {
-                        log::debug!("[TeamSync] Removed empty nested mapping directory: {}", src);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
-                        log::debug!(
-                            "[TeamSync] Keeping non-empty nested mapping directory after unmapping: {}",
-                            src
-                        );
-                    }
-                    Err(e) => {
-                        log::debug!(
-                            "[TeamSync] Failed to remove nested mapping directory '{}': {}",
-                            src,
-                            e
-                        );
-                    }
-                }
-            }
-            path_mappings.remove(&src);
-            legacy_path_mappings.remove(&src);
-            directory_id_mappings.remove(&src);
-            remove_directory_mapping_by_local_path(
-                &mut directory_mappings_file,
-                team_vault_id,
-                &src,
-            );
-            mappings_changed = true;
-            legacy_mappings_changed = true;
-        }
-    }
-
-    // T-4: 🧹 幽灵清剿（如果 Owner 删除了目录或收回权限，将本地映射抹除并物理超度）
-    // 🛡️ BUG-E07 Fix 3: Admin 也需要清理过期映射。Admin 使用 managed_dirs 作为参照：
-    // 如果映射的 target 不在 managed_dirs 也不在 scope_dirs 中，说明该目录已被删除。
-    {
-        let mut to_remove = Vec::new();
-        for (src, target) in &path_mappings {
-            let tgt = target.trim_end_matches('/');
-            // 🛡️ BUG-E07 Fix 5: 子目录级 mapping（如 01_PROJECTS/C1）必须精确匹配 scope_dirs，
-            // 不能因父级 PARA 根（01_PROJECTS）在 scope 中就视为有效。
-            // Admin 删除子目录时只删 directory_permissions，PARA 根仍在 scope 中，
-            // 前缀匹配会让 T-4 保留已失效的子目录 mapping → Step 3.5 重建空壳子。
-            let is_sub_dir = tgt.contains('/');
-            let is_in_scope =
-                is_mapping_in_scope(src, tgt, is_sub_dir, &directory_id_mappings, scope);
-            if !is_in_scope {
-                // Admin 追加检查：是否仍在 managed_dirs 中（说明目录依然存在，只是 Admin 自己没绑定权限）
-                let is_in_managed =
-                    is_mapping_in_managed(src, tgt, is_sub_dir, &directory_id_mappings, scope);
-                if scope.is_full_scope && is_in_managed {
-                    // Admin 且目录仍然存在（只是 Admin 自己没权限），保留映射
-                    continue;
-                }
-                to_remove.push(src.clone());
-            }
-        }
-
-        for src in to_remove {
-            log::debug!(
-                "[TeamSync] T-4 Directory no longer in scope, purging local mapping & files: {}",
-                src
-            );
-            let local_dir = root.join(&src);
-            if local_dir.exists() {
-                if let Err(e) = std::fs::remove_dir_all(&local_dir) {
-                    log::error!("[TeamSync] Failed to purge out-of-scope dir {}: {}", src, e);
-                }
-            }
-            path_mappings.remove(&src);
-            legacy_path_mappings.remove(&src);
-            directory_id_mappings.remove(&src);
-            remove_directory_mapping_by_local_path(
-                &mut directory_mappings_file,
-                team_vault_id,
-                &src,
-            );
-            mappings_changed = true;
-            legacy_mappings_changed = true;
-        }
-    }
-
-    if mappings_changed {
-        directory_mappings_file.save(&directory_mappings_path);
-        log::debug!(
-            "[TeamSync] Saved {} updated UUID-first mappings for active team {}",
-            path_mappings.len(),
-            team_vault_id
-        );
-    }
-    if legacy_mappings_changed {
-        legacy_mappings_file
-            .teams
-            .insert(team_vault_id.to_string(), legacy_path_mappings);
-        legacy_mappings_file.save(&mappings_path);
-    }
-
-    // 构建反向映射 (target→source) 的 owned 版本
-    let reverse_owned: Vec<(String, String)> = path_mappings
-        .iter()
-        .map(|(src, tgt)| (tgt.clone(), src.clone()))
-        .collect();
-
-    (path_mappings, reverse_owned, directory_id_mappings)
-}
-
-fn is_mapping_in_scope(
-    source_path: &str,
-    target_path: &str,
-    is_sub_dir: bool,
-    directory_id_mappings: &std::collections::HashMap<String, String>,
-    scope: &slash_sync_proto::TeamScopeResponse,
-) -> bool {
-    if let Some(directory_id) = directory_id_mappings.get(source_path) {
-        return scope
-            .scope_dirs
-            .iter()
-            .any(|sd| sd.directory_id.as_deref() == Some(directory_id.as_str()));
-    }
-
-    scope.scope_dirs.iter().any(|sd| {
-        let sd_path = sd.directory_path.trim_end_matches('/');
-        if is_sub_dir {
-            target_path == sd_path
-        } else {
-            target_path == sd_path || target_path.starts_with(&format!("{sd_path}/"))
-        }
-    })
-}
-
-fn is_mapping_in_managed(
-    source_path: &str,
-    target_path: &str,
-    is_sub_dir: bool,
-    directory_id_mappings: &std::collections::HashMap<String, String>,
-    scope: &slash_sync_proto::TeamScopeResponse,
-) -> bool {
-    if let Some(directory_id) = directory_id_mappings.get(source_path) {
-        return scope
-            .managed_scope_dirs
-            .iter()
-            .any(|sd| sd.directory_id.as_deref() == Some(directory_id.as_str()));
-    }
-
-    scope.managed_dirs.iter().any(|md| {
-        let md_trimmed = md.trim_end_matches('/');
-        if is_sub_dir {
-            target_path == md_trimmed
-        } else {
-            target_path == md_trimmed || target_path.starts_with(&format!("{md_trimmed}/"))
-        }
-    })
-}
-
-fn choose_team_local_path(
-    root: &std::path::Path,
-    base_personal_dir: &str,
-    path_mappings: &std::collections::HashMap<String, String>,
-    owner_display_name: Option<&str>,
-) -> String {
-    if !root.join(base_personal_dir).exists() || path_mappings.contains_key(base_personal_dir) {
-        return base_personal_dir.to_string();
-    }
-
-    let owner_label = owner_display_name
-        .map(sanitize_owner_label)
-        .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| "Team".to_string());
-    let base_candidate = format!("{base_personal_dir} - {owner_label}");
-    let mut candidate = base_candidate.clone();
-    let mut index = 2;
-    while root.join(&candidate).exists() || path_mappings.contains_key(&candidate) {
-        candidate = format!("{base_candidate} {index}");
-        index += 1;
-    }
-    candidate
-}
-
-fn is_team_dir_covered_by_parent_mapping(
-    team_dir: &str,
-    source_to_ignore: Option<&str>,
-    path_mappings: &std::collections::HashMap<String, String>,
-) -> bool {
-    let team_dir = team_dir.trim_end_matches('/').to_ascii_lowercase();
-    if team_dir.is_empty() {
-        return false;
-    }
-
-    path_mappings.iter().any(|(source, mapped_target)| {
-        if source_to_ignore
-            .map(|ignored| ignored == source.as_str())
-            .unwrap_or(false)
-        {
-            return false;
-        }
-
-        let parent = mapped_target.trim_end_matches('/');
-        if parent.is_empty() || !parent.contains('/') {
-            return false;
-        }
-
-        let parent = parent.to_ascii_lowercase();
-        team_dir != parent && team_dir.starts_with(&format!("{parent}/"))
-    })
-}
 
 fn resolve_team_pull_local_path(
     root: &std::path::Path,
@@ -2327,18 +1828,6 @@ fn sanitize_owner_label(label: &str) -> String {
         .to_string()
 }
 
-fn team_path_to_personal_path(team_path: &str) -> Option<String> {
-    for (team_prefix, personal_prefix) in PARA_TEAM_TO_PERSONAL {
-        if team_path == *team_prefix {
-            return Some(personal_prefix.to_string());
-        }
-        if let Some(rest) = team_path.strip_prefix(&format!("{team_prefix}/")) {
-            return Some(format!("{personal_prefix}/{rest}"));
-        }
-    }
-    None
-}
-
 fn resolve_directory_id_for_team_path(
     team_path: &str,
     path_mappings: &std::collections::HashMap<String, String>,
@@ -2361,17 +1850,6 @@ fn resolve_directory_id_for_team_path(
     }
 
     best.and_then(|(_, local_path)| directory_id_mappings.get(local_path).cloned())
-}
-
-fn remove_directory_mapping_by_local_path(
-    mappings_file: &mut TeamDirectoryMappingsFile,
-    team_vault_id: &str,
-    local_path: &str,
-) {
-    if let Some(team) = mappings_file.teams.get_mut(team_vault_id) {
-        team.directories
-            .retain(|_, mapping| mapping.local_path != local_path);
-    }
 }
 
 /// 确定需要同步的 source 目录列表
@@ -2616,50 +2094,6 @@ fn detect_team_deleted(
                         }
                     }
                 }
-                found = true;
-            }
-        }
-
-        // 🛡️ BUG-E07 Fix 2: PARA 根级回退（reverse_mappings 中无映射时）
-        if !found {
-            for (team_root, personal_root) in PARA_TEAM_TO_PERSONAL {
-                let personal_prefix = normalize_prefix(personal_root);
-                if local_path.starts_with(&personal_prefix) {
-                    let relative = local_path
-                        .strip_prefix(&personal_prefix)
-                        .unwrap_or(local_path);
-                    let team_prefix = normalize_prefix(team_root);
-                    let target_path = format!("{team_prefix}{relative}");
-                    if !current_target_paths.contains(target_path.as_str()) {
-                        log::debug!(
-                            "[TeamSync] BUG-E07 fallback delete: '{}' → '{}'",
-                            local_path,
-                            target_path
-                        );
-                        deleted.push(target_path);
-                    }
-                    break;
-                }
-            }
-        }
-
-        // 历史状态兼容：旧版 unified_sync_state 里可能直接保存团队路径
-        // （如 01_PROJECTS/...）而不是本地 PARA 路径。此时本地文件消失后
-        // 无法通过 reverse_mappings/PARA personal fallback 反推出 target，
-        // 必须把它当作服务端目标路径直接上报，否则删除会被漏掉。
-        if !found {
-            for (team_root, _) in PARA_TEAM_TO_PERSONAL {
-                let team_prefix = normalize_prefix(team_root);
-                if local_path.starts_with(&team_prefix) {
-                    if !current_target_paths.contains(local_path.as_str()) {
-                        log::debug!(
-                            "[TeamSync] team-path state delete: '{}' reported directly",
-                            local_path
-                        );
-                        deleted.push(local_path.to_string());
-                    }
-                    break;
-                }
             }
         }
     }
@@ -2693,23 +2127,6 @@ fn resolve_deleted_file_id(
         }
     }
 
-    for (team_root, personal_root) in PARA_TEAM_TO_PERSONAL {
-        let team_prefix = normalize_prefix(team_root);
-        if target_path.starts_with(&team_prefix) {
-            let relative = target_path
-                .strip_prefix(&team_prefix)
-                .unwrap_or(target_path);
-            let personal_prefix = normalize_prefix(personal_root);
-            let local_path = format!("{personal_prefix}{relative}");
-            if let Some(file_id) = unified_state
-                .get(&local_path)
-                .and_then(|state| state.file_id.clone())
-            {
-                return Some(file_id);
-            }
-        }
-    }
-
     None
 }
 
@@ -2723,22 +2140,6 @@ fn maps_to_team_path(
             let relative = local_path.strip_prefix(&src_prefix).unwrap_or(local_path);
             let tgt_prefix = normalize_prefix(tgt_dir);
             return Some(format!("{tgt_prefix}{relative}"));
-        }
-    }
-
-    for (team_root, personal_root) in PARA_TEAM_TO_PERSONAL {
-        let personal_prefix = normalize_prefix(personal_root);
-        if local_path.starts_with(&personal_prefix) {
-            let relative = local_path
-                .strip_prefix(&personal_prefix)
-                .unwrap_or(local_path);
-            let team_prefix = normalize_prefix(team_root);
-            return Some(format!("{team_prefix}{relative}"));
-        }
-
-        let team_prefix = normalize_prefix(team_root);
-        if local_path.starts_with(&team_prefix) {
-            return Some(local_path.to_string());
         }
     }
 
@@ -2802,41 +2203,4 @@ fn filter_pullable_paths(
         })
         .cloned()
         .collect()
-}
-
-fn ensure_team_sync_state_file(root: &std::path::Path, team_vault_id: &str) -> Result<(), String> {
-    let state_path = root.join(".slash/team_sync_state.json");
-
-    // 如果已存在且内容一致，跳过
-    if let Ok(raw) = std::fs::read_to_string(&state_path) {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if json.get("vault_id").and_then(|v| v.as_str()) == Some(team_vault_id) {
-                return Ok(()); // 已存在且一致，无需写入
-            }
-        }
-    }
-
-    // 写入
-    let state = serde_json::json!({ "vault_id": team_vault_id });
-    let json =
-        serde_json::to_string_pretty(&state).map_err(|e| format!("serialize failed: {e}"))?;
-
-    // 确保 .slash 目录存在
-    if let Some(parent) = state_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    std::fs::write(&state_path, json).map_err(|e| format!("write failed: {e}"))?;
-
-    log::debug!(
-        "[TeamSync] Ensured team_sync_state.json: vault_id={}",
-        team_vault_id
-    );
-    Ok(())
-}
-
-/// 确保 team_sync_state.json 存在（前端调用，保证被邀成员也能激活团队同步）
-#[tauri::command]
-pub fn ensure_team_sync_state(vault_path: String, team_vault_id: String) -> Result<(), String> {
-    ensure_team_sync_state_file(std::path::Path::new(&vault_path), &team_vault_id)
 }

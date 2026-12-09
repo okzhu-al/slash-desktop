@@ -1,3 +1,4 @@
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * JoinTeamStep — 加入团队（邀请码 + 注册）
  */
@@ -25,7 +26,7 @@ export const JoinTeamStep = ({ ctx }: { ctx: SyncFlowContext }) => {
 
         ctx.setError('');
         try {
-            const resp = await fetch(`${baseUrl}/api/server/info`);
+            const resp = await vaultFetch(`${baseUrl}/api/v2/server/info`);
             if (!resp.ok) {
                 probedRef.current = '';
                 return;

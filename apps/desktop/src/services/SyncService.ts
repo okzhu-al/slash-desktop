@@ -1,3 +1,4 @@
+import { setVaultRequestsActive, vaultFetch, setServerDestination, organizationDestination, type OrganizationDestination } from '@/core/vault/serverRequests';
 /**
  * SyncService — Desktop ↔ Server 同步服务
  *
@@ -5,7 +6,6 @@
  * 配置按 vault 隔离存储，切换 vault 时自动切换配置上下文。
  */
 import { invoke } from '@tauri-apps/api/core';
-import { normalizePath } from '@/shared/utils/pathUtils';
 import { useSessionStore } from '@/stores/useSessionStore';
 
 // ============================================================
@@ -74,14 +74,6 @@ function filterTeamTreeSystemNodes(nodes: TeamTreeNode[]): TeamTreeNode[] {
 // Storage — per-vault 隔离
 // ============================================================
 
-/** 生成简短的 vault 路径 hash 作为 storage key 前缀 */
-function vaultKey(vaultPath: string): string {
-    // 用路径最后两层目录名做简单标识，足够区分
-    const parts = normalizePath(vaultPath).replace(/\/$/, '').split('/');
-    const slug = parts.slice(-2).join('_').replace(/[^a-zA-Z0-9_]/g, '');
-    return `slash_sync_${slug}`;
-}
-
 function storageKeys(prefix: string) {
     return {
         SERVER_URL: `${prefix}_server_url`,
@@ -103,9 +95,12 @@ class SyncServiceImpl {
     private refreshInFlight: Promise<boolean> | null = null;
 
     /** 设置当前活跃 vault（切换 vault 时调用） */
-    setActiveVault(vaultPath: string | null) {
-        if (vaultPath) {
-            this.keys = storageKeys(vaultKey(vaultPath));
+    setActiveVault(sessionKey: string | null, destination: OrganizationDestination | null = null, root: string | null = null) {
+        setServerDestination(destination, root);
+        setVaultRequestsActive(sessionKey !== null);
+        this.refreshInFlight = null;
+        if (sessionKey) {
+            this.keys = storageKeys(`slash_sync_v2_${sessionKey}${destination?.generation ? "_"+destination.generation : ""}`);
         } else {
             this.keys = storageKeys('slash_sync_default');
         }
@@ -118,7 +113,8 @@ class SyncServiceImpl {
         const accessCode = localStorage.getItem(this.keys.ACCESS_CODE);
         const userId = localStorage.getItem(this.keys.USER_ID) || undefined;
 
-        if (!serverUrl || !accessToken || !vaultId) return null;
+        const destination = organizationDestination();
+        if (!destination || serverUrl !== destination.serverUrl || vaultId !== destination.vaultId || userId !== destination.userId || !accessToken) return null;
         return { serverUrl, accessToken, vaultId, ...(accessCode ? { accessCode } : {}), ...(userId ? { userId } : {}) };
     }
 
@@ -126,12 +122,15 @@ class SyncServiceImpl {
     getSavedConnection(): { serverUrl: string; accessCode?: string; vaultId?: string } | null {
         const serverUrl = localStorage.getItem(this.keys.SERVER_URL);
         const vaultId = localStorage.getItem(this.keys.VAULT_ID) || undefined;
-        if (!serverUrl) return null;
+        const destination = organizationDestination();
+        if (!destination || destination.serverUrl !== serverUrl || destination.vaultId !== vaultId) return null;
         // 注意：不返回 accessCode (PIN)，由用户每次手动输入
         return { serverUrl, vaultId };
     }
 
     saveConfig(config: SyncConfig) {
+        const destination = organizationDestination();
+        if (!destination || destination.serverUrl !== config.serverUrl || destination.vaultId !== config.vaultId || destination.userId !== config.userId) throw Error('Vault binding mismatch');
         localStorage.setItem(this.keys.SERVER_URL, config.serverUrl);
         localStorage.setItem(this.keys.ACCESS_TOKEN, config.accessToken);
         localStorage.setItem(this.keys.VAULT_ID, config.vaultId);
@@ -164,69 +163,8 @@ class SyncServiceImpl {
         }
     }
 
-    async syncVault(vaultPath: string, editingPath?: string | null, editorName?: string): Promise<SyncResult> {
-        const config = this.getConfig();
-        if (!config) throw new Error('Sync not configured');
-
-        const editingPaths: string[] = editingPath ? [editingPath] : [];
-
-        try {
-            const result = await invoke<SyncResult>('sync_vault', {
-                serverUrl: config.serverUrl,
-                accessToken: config.accessToken,
-                vaultId: config.vaultId,
-                vaultPath,
-                editingPaths,
-                editorName: editorName || null,
-            });
-
-            localStorage.setItem(this.keys.LAST_SYNC, Date.now().toString());
-            return result;
-        } catch (err) {
-            const errMsg = String(err);
-            
-            // 🚨 403 熔断拦截：被踢出团队 (Forbidden) 时，零延迟执行退登与强退警告
-            if (errMsg.includes('403') || errMsg.includes('Forbidden')) {
-                const { useSessionStore } = await import('@/stores/useSessionStore');
-                this.clearConfig();
-                useSessionStore.getState().clearAll();
-                window.dispatchEvent(new CustomEvent('sync:auth-expired', {
-                    detail: { reason: 'forbidden' },
-                }));
-                throw err;
-            }
-
-            // 401 → 尝试刷新 Token 后重试
-            if (errMsg.includes('401') || errMsg.includes('Unauthorized')) {
-                if (this.isAdminRevokedSessionError(errMsg)) {
-                    const { useSessionStore } = await import('@/stores/useSessionStore');
-                    this.clearConfig();
-                    useSessionStore.getState().clearAll();
-                    window.dispatchEvent(new CustomEvent('sync:auth-expired', {
-                        detail: { reason: 'admin_revoked' },
-                    }));
-                    throw err;
-                }
-                const refreshed = await this.refreshToken();
-                if (refreshed) {
-                    const newConfig = this.getConfig()!;
-                    const result = await invoke<SyncResult>('sync_vault', {
-                        serverUrl: newConfig.serverUrl,
-                        accessToken: newConfig.accessToken,
-                        vaultId: newConfig.vaultId,
-                        vaultPath,
-                        editingPaths,
-                        editorName: editorName || null,
-                    });
-                    localStorage.setItem(this.keys.LAST_SYNC, Date.now().toString());
-                    return result;
-                }
-            }
-            throw err;
-        }
-    }
-
     async syncTeamVault(vaultPath: string, editingPath?: string | null, editorName?: string): Promise<SyncResult> {
+        const keys = this.keys;
         const config = this.getConfig();
         if (!config) throw new Error('Sync not configured');
 
@@ -241,13 +179,15 @@ class SyncServiceImpl {
                 editorName: editorName || null,
             });
 
-            localStorage.setItem(this.keys.LAST_SYNC, Date.now().toString());
+            localStorage.setItem(keys.LAST_SYNC, Date.now().toString());
             return result;
         } catch (err) {
+            if (keys !== this.keys) throw err;
             const errMsg = String(err);
 
             if (errMsg.includes('403') || errMsg.includes('Forbidden')) {
                 const { useSessionStore } = await import('@/stores/useSessionStore');
+                if (keys !== this.keys) throw err;
                 this.clearConfig();
                 useSessionStore.getState().clearAll();
                 window.dispatchEvent(new CustomEvent('sync:auth-expired', {
@@ -259,6 +199,7 @@ class SyncServiceImpl {
             if (errMsg.includes('401') || errMsg.includes('Unauthorized')) {
                 if (this.isAdminRevokedSessionError(errMsg)) {
                     const { useSessionStore } = await import('@/stores/useSessionStore');
+                    if (keys !== this.keys) throw err;
                     this.clearConfig();
                     useSessionStore.getState().clearAll();
                     window.dispatchEvent(new CustomEvent('sync:auth-expired', {
@@ -267,7 +208,7 @@ class SyncServiceImpl {
                     throw err;
                 }
                 const refreshed = await this.refreshToken();
-                if (refreshed) {
+                if (refreshed && keys === this.keys) {
                     const newConfig = this.getConfig()!;
                     const result = await invoke<SyncResult>('sync_team_vault', {
                         serverUrl: newConfig.serverUrl,
@@ -276,7 +217,7 @@ class SyncServiceImpl {
                         editingPaths,
                         editorName: editorName || null,
                     });
-                    localStorage.setItem(this.keys.LAST_SYNC, Date.now().toString());
+                    localStorage.setItem(keys.LAST_SYNC, Date.now().toString());
                     return result;
                 }
             }
@@ -292,13 +233,15 @@ class SyncServiceImpl {
     public async refreshToken(): Promise<boolean> {
         if (this.refreshInFlight) return this.refreshInFlight;
 
-        this.refreshInFlight = this.doRefreshToken().finally(() => {
-            this.refreshInFlight = null;
+        const request = this.doRefreshToken().finally(() => {
+            if (this.refreshInFlight === request) this.refreshInFlight = null;
         });
-        return this.refreshInFlight;
+        this.refreshInFlight = request;
+        return request;
     }
 
     private async doRefreshToken(): Promise<boolean> {
+        const keys = this.keys;
         try {
             const config = this.getConfig();
             const serverUrl = config?.serverUrl;
@@ -309,6 +252,7 @@ class SyncServiceImpl {
             }
             const newAccessToken = await invoke<string>('refresh_session', { serverUrl, userId });
             
+            if (keys !== this.keys) return false;
             if (config) {
                 this.saveConfig({
                     ...config,
@@ -317,6 +261,7 @@ class SyncServiceImpl {
             }
             return true;
         } catch (e) {
+            if (keys !== this.keys) return false;
             console.warn('[SyncService] Refresh token failed:', e);
             const errorMsg = String(e);
             const isNetworkError = !navigator.onLine ||
@@ -392,7 +337,7 @@ class SyncServiceImpl {
         const config = this.getConfig();
         if (!config) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${config.serverUrl}/api/sync/task-bypass`, {
+        const resp = await vaultFetch(`${config.serverUrl}/api/v2/sync/task-bypass`, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${config.accessToken}`,
@@ -412,54 +357,14 @@ class SyncServiceImpl {
         return resp.json();
     }
 
-    /** 将指定目录推送到团队 vault（Promote to Team）
-     * @param vaultPath 本地 vault 根路径
-     * @param sourceDir 源目录相对路径 (e.g. "01_Projects/新建文件夹")
-     * @param targetDir 团队 vault 中的目标路径 (e.g. "01_PROJECTS/新建文件夹")
-     * @param teamVaultId 团队 vault ID
-     */
-    async pushDirectoryToTeam(vaultPath: string, sourceDir: string, targetDir: string, teamVaultId: string, editorName?: string): Promise<number> {
-        const config = this.getConfig();
-        if (!config) throw new Error('Sync not configured');
-
-        const count = await invoke<number>('push_directory_to_vault', {
-            serverUrl: config.serverUrl,
-            accessToken: config.accessToken,
-            vaultPath,
-            sourceDir,
-            targetDir,
-            targetVaultId: teamVaultId,
-            editorName: editorName || null,
-        });
-        return count;
-    }
-
-    /** 获取指定 vault 的目录列表（用于 Promote to Team 目标选择） */
-    async listVaultDirectories(teamVaultId: string): Promise<string[]> {
-        const config = this.getConfig();
-        if (!config) throw new Error('Sync not configured');
-
-        const resp = await fetch(
-            `${config.serverUrl}/api/sync/vaults/directories?vault_id=${encodeURIComponent(teamVaultId)}`,
-            {
-                headers: { 'Authorization': `Bearer ${config.accessToken}` },
-            }
-        );
-
-        if (!resp.ok) {
-            throw new Error(`Failed to list directories: ${resp.status}`);
-        }
-
-        return resp.json();
-    }
 
     /** 获取指定 vault 的完整文件树 */
     async getVaultTree(vaultId: string): Promise<TeamTreeNode[]> {
         const config = this.getConfig();
         if (!config) throw new Error('Sync not configured');
 
-        const resp = await fetch(
-            `${config.serverUrl}/api/sync/vaults/tree?vault_id=${encodeURIComponent(vaultId)}`,
+        const resp = await vaultFetch(
+            `${config.serverUrl}/api/v2/sync/vaults/tree?vault_id=${encodeURIComponent(vaultId)}`,
             {
                 headers: { 'Authorization': `Bearer ${config.accessToken}` },
             }
@@ -477,8 +382,8 @@ class SyncServiceImpl {
         const config = this.getConfig();
         if (!config) throw new Error('Sync not configured');
 
-        const resp = await fetch(
-            `${config.serverUrl}/api/sync/vaults/file?vault_id=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(filePath)}`,
+        const resp = await vaultFetch(
+            `${config.serverUrl}/api/v2/sync/vaults/file?vault_id=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(filePath)}`,
             {
                 headers: { 'Authorization': `Bearer ${config.accessToken}` },
             }
@@ -503,8 +408,8 @@ class SyncServiceImpl {
         const config = this.getConfig();
         if (!config) throw new Error('Sync not configured');
 
-        const resp = await fetch(
-            `${config.serverUrl}/api/sync/vaults/file?vault_id=${encodeURIComponent(vaultId)}&file_id=${encodeURIComponent(fileId)}`,
+        const resp = await vaultFetch(
+            `${config.serverUrl}/api/v2/sync/vaults/file?vault_id=${encodeURIComponent(vaultId)}&file_id=${encodeURIComponent(fileId)}`,
             {
                 headers: { 'Authorization': `Bearer ${config.accessToken}` },
             }

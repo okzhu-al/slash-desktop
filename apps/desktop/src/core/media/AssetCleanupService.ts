@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useFileSystemStore } from '@/core/fs/store';
 
 export interface CleanupResult {
+    cleared_count: number;
     moved_count: number;
     space_saved_bytes: number;
 }

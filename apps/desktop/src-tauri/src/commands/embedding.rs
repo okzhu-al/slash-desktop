@@ -232,6 +232,12 @@ pub fn process_all_embeddings(
 
     // Spawn a dedicated thread for processing (to avoid Send issues)
     std::thread::spawn(move || {
+        use tauri::Manager;
+        let _work = crate::vault_open::WORK.blocking_read();
+        let db = app_handle.state::<DbStateWrapper>();
+        if crate::vault_open::active_root(&db).ok().as_deref() != Some(Path::new(&vault_path)) {
+            return;
+        }
         log::error!("🚀 [Rebuild] Starting immediate full rebuild...");
 
         let vault = std::path::PathBuf::from(&vault_path);

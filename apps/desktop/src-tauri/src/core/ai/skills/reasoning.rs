@@ -247,21 +247,22 @@ WARNING: The "reason" key is MANDATORY. Do NOT output only the relation.
                             .to_string();
                         results.push(ReasoningResult { relation, reason });
                     } else {
-                        // Fallback: numbered format {"1": {...}} - extract first valid entry
-                        for i in 1..=obj.len() {
-                            let key = i.to_string();
-                            if let Some(item) = obj.get(&key) {
-                                let raw_relation =
-                                    item.get("relation").and_then(|v| v.as_str()).unwrap_or("");
-                                let relation = normalize_relation(raw_relation);
-                                let reason = item
-                                    .get("reason")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                results.push(ReasoningResult { relation, reason });
-                                // Only take the first valid result (single-target mode)
-                                break;
+                        // Older models return one numbered entry per target.
+                        let mut numbered: Vec<_> = obj
+                            .iter()
+                            .filter_map(|(key, item)| {
+                                let index = key.parse::<usize>().ok()?;
+                                (index > 0).then_some((index, item))
+                            })
+                            .collect();
+                        numbered.sort_by_key(|(index, _)| *index);
+                        for (_, item) in numbered {
+                            if let Some(raw) = item.get("relation").and_then(|v| v.as_str()) {
+                                let reason = item.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                                results.push(ReasoningResult {
+                                    relation: normalize_relation(raw),
+                                    reason: reason.to_owned(),
+                                });
                             }
                         }
                     }
@@ -717,6 +718,17 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].relation, "example");
         assert_eq!(results[1].relation, "contradicts");
+    }
+
+    #[test]
+    fn sparse_numbered_relations_keep_numeric_order() {
+        let results = ReasoningSkill.parse_response(r#"{
+            "10":{"relation":"A4","reason":"last"},
+            "2":{"relation":"A1","reason":"first"},
+            "metadata":{"reason":"ignored"}
+        }"#).unwrap();
+        let reasons: Vec<_> = results.iter().map(|r| r.reason.as_str()).collect();
+        assert_eq!(reasons, ["first", "last"]);
     }
 
     #[test]

@@ -4,46 +4,12 @@
  * 提取自 SyncTab.tsx 中重复的 vault_id 持久化和 batch_update_editor 逻辑
  */
 import { invoke } from '@tauri-apps/api/core';
-import { exists, mkdir, writeTextFile } from '@tauri-apps/plugin-fs';
-import { syncService } from '@/services/SyncService';
+import { organizationDestination } from '@/core/vault/serverRequests';
 
-/**
- * 解析或生成 vault_id
- *
- * 优先级：磁盘文件 → localStorage → 新生成 UUID
- * 同时持久化到 .slash/sync_vault_id
- */
 export async function resolveVaultId(vaultPath?: string): Promise<string> {
-    let vaultId = '';
-
-    // 1. 从磁盘文件读取
-    if (vaultPath) {
-        try {
-            const { readTextFile } = await import('@tauri-apps/plugin-fs');
-            vaultId = (await readTextFile(`${vaultPath}/.slash/sync_vault_id`)).trim();
-        } catch { /* 文件不存在 */ }
-    }
-
-    // 2. 从 localStorage 读取
-    if (!vaultId) {
-        const savedConn = syncService.getSavedConnection();
-        vaultId = savedConn?.vaultId || crypto.randomUUID();
-    }
-
-    // 3. 持久化到磁盘
-    if (vaultPath) {
-        try {
-            const slashDir = `${vaultPath}/.slash`;
-            if (!(await exists(slashDir))) {
-                await mkdir(slashDir, { recursive: true });
-            }
-            await writeTextFile(`${slashDir}/sync_vault_id`, vaultId);
-        } catch (e) {
-            console.warn('[SyncUtils] failed to persist vault_id:', e);
-        }
-    }
-
-    return vaultId;
+    const destination = organizationDestination(vaultPath);
+    if (!destination) throw Error('Vault has no organization binding');
+    return destination.vaultId;
 }
 
 /**

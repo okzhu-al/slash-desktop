@@ -1,3 +1,4 @@
+import { organizationDirectory } from '@/features/team/organizationFiles';
 import { toast } from 'sonner';
 import type { TFunction } from 'i18next';
 import { autoSyncManager } from '@/services/AutoSyncManager';
@@ -50,7 +51,7 @@ async function resolveFileMoveId(
     localPath: string,
     remotePath: string,
 ): Promise<string | null> {
-    const data = await readJsonFile(`${trimPath(rootDir)}/.slash/team_file_mappings.json`);
+    const data = await readJsonFile(`${trimPath(rootDir)}/.slash/org-file-index.json`);
     const files = data?.teams?.[teamVaultId]?.files;
     if (!files || typeof files !== 'object') {
         return null;
@@ -71,22 +72,11 @@ async function resolveFileMoveId(
 
 async function resolveDirectoryIdForRemotePath(
     rootDir: string,
-    teamVaultId: string,
     remotePath: string,
 ): Promise<string | null> {
-    const data = await readJsonFile(`${trimPath(rootDir)}/.slash/team_directory_mappings.json`);
-    const directories = data?.teams?.[teamVaultId]?.directories;
-    if (!directories || typeof directories !== 'object') {
-        return null;
-    }
-
-    for (const [directoryId, entry] of Object.entries(directories) as Array<[string, any]>) {
-        if (entry?.status !== 'active') continue;
-        if (samePath(String(entry.remote_path || ''), remotePath)) {
-            return String(entry.directory_id || directoryId);
-        }
-    }
-    return null;
+    if (!remotePath) return null;
+    const {id} = await organizationDirectory(rootDir, remotePath);
+    return id;
 }
 
 export function resolveTeamMappedPath(
@@ -117,7 +107,7 @@ export function resolveTeamMappedPath(
             vaultId: candidate.vaultId,
             localRoot: candidate.localRoot,
             remoteRoot: candidate.remoteRoot,
-            remotePath: rest ? `${candidate.remoteRoot}/${rest}` : candidate.remoteRoot,
+            remotePath: [candidate.remoteRoot, rest].filter(Boolean).join('/'),
         };
     }
 
@@ -193,13 +183,13 @@ export async function moveTeamMappedItemFromLocalTree({
         }
 
         const destinationDirectoryId = rootDir
-            ? await resolveDirectoryIdForRemotePath(rootDir, source.vaultId, destination.remotePath)
+            ? await resolveDirectoryIdForRemotePath(rootDir, destination.remotePath)
             : null;
         if (isDirectory) {
             const dirName = getBasename(source.remotePath) || source.remotePath;
             const newPrefix = `${destination.remotePath.replace(/\/$/, '')}/${dirName}`;
             const sourceDirectoryId = rootDir
-                ? await resolveDirectoryIdForRemotePath(rootDir, source.vaultId, source.remotePath)
+                ? await resolveDirectoryIdForRemotePath(rootDir, source.remotePath)
                 : null;
             await teamService.renameDirectory(
                 config.serverUrl,

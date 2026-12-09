@@ -1,3 +1,5 @@
+import { organizationDirectory, renameOrganizationItem } from '@/features/team/organizationFiles';
+import { organizationDestination } from '@/core/vault/serverRequests';
 /**
  * useFileTreeActions — 文件树 CRUD 操作
  *
@@ -6,10 +8,8 @@
  * 2. confirmRename（含团队映射同步、服务端改名）
  * 3. handleCreateNote / handleCreateFolder
  * 4. handleDuplicate / handleReveal / handleMoveFile
- * 5. handlePromoteToTeam（推送至团队空间）
  */
 
-import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -31,109 +31,12 @@ interface TeamDeleteTarget {
     directoryId?: string | null;
 }
 
-const normalizePath = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '');
-const normalizePathKey = (path: string): string => normalizePath(path).toLowerCase();
-
-async function resolveTeamDeleteTarget(
-    itemPath: string,
-    vaultRoot: string | undefined,
-    teamVaultId: string | undefined | null,
-    teamDirectories: Map<string, any>,
-    activeMappings: Map<string, string>,
-): Promise<TeamDeleteTarget | null> {
-    if (!vaultRoot || !teamVaultId) return null;
-
-    const currentRelPath = normalizePath(getRelativePath(itemPath, vaultRoot));
-    const currentRelKey = currentRelPath.toLowerCase();
-
-    try {
-        const { readTextFile } = await import('@tauri-apps/plugin-fs');
-        const raw = await readTextFile(`${vaultRoot}/.slash/team_directory_mappings.json`);
-        const data = JSON.parse(raw);
-        const directories = data?.teams?.[teamVaultId]?.directories;
-        if (directories && typeof directories === 'object') {
-            const entries = Object.entries(directories) as Array<[string, any]>;
-
-            for (const [id, mapping] of entries) {
-                if (mapping?.status !== 'active') continue;
-                const localPath = typeof mapping.local_path === 'string' ? normalizePath(mapping.local_path) : '';
-                const remotePath = typeof mapping.remote_path === 'string' ? normalizePath(mapping.remote_path) : '';
-                if (!localPath || !remotePath) continue;
-                if (localPath.toLowerCase() === currentRelKey) {
-                    return {
-                        vaultId: teamVaultId,
-                        remotePath,
-                        directoryId: mapping.directory_id || id || null,
-                    };
-                }
-            }
-
-            for (const [, mapping] of entries) {
-                if (mapping?.status !== 'active') continue;
-                const localPath = typeof mapping.local_path === 'string' ? normalizePath(mapping.local_path) : '';
-                const remotePath = typeof mapping.remote_path === 'string' ? normalizePath(mapping.remote_path) : '';
-                if (!localPath || !remotePath) continue;
-                const localKey = localPath.toLowerCase();
-                if (currentRelKey.startsWith(`${localKey}/`)) {
-                    const suffix = currentRelPath.slice(localPath.length);
-                    return {
-                        vaultId: teamVaultId,
-                        remotePath: `${remotePath}${suffix}`,
-                        directoryId: null,
-                    };
-                }
-            }
-        }
-    } catch {
-        // v3 mapping is optional; fall back to legacy mappings below.
-    }
-
-    const legacyEntries = Array.from(activeMappings.entries());
-    for (const [source, target] of legacyEntries) {
-        const sourcePath = normalizePath(source);
-        if (sourcePath.toLowerCase() === currentRelKey) {
-            return { vaultId: teamVaultId, remotePath: normalizePath(target), directoryId: null };
-        }
-    }
-    for (const [source, target] of legacyEntries) {
-        const sourcePath = normalizePath(source);
-        const sourceKey = sourcePath.toLowerCase();
-        if (currentRelKey.startsWith(`${sourceKey}/`)) {
-            const suffix = currentRelPath.slice(sourcePath.length);
-            return { vaultId: teamVaultId, remotePath: `${normalizePath(target)}${suffix}`, directoryId: null };
-        }
-    }
-
-    const currentAbsKey = normalizePathKey(itemPath);
-    const mappedDirs = Array.from(teamDirectories.entries())
-        .map(([fullPath, info]) => ({ fullPath: normalizePath(fullPath), info }))
-        .sort((a, b) => b.fullPath.length - a.fullPath.length);
-
-    for (const { fullPath, info } of mappedDirs) {
-        const fullKey = fullPath.toLowerCase();
-        if (currentAbsKey === fullKey || currentAbsKey.startsWith(`${fullKey}/`)) {
-            const relToMapping = currentAbsKey === fullKey ? '' : normalizePath(itemPath).slice(fullPath.length + 1);
-            const remotePath = normalizePath(info.remotePath || '');
-            if (!remotePath) continue;
-            return {
-                vaultId: info.vaultId || teamVaultId,
-                remotePath: relToMapping ? `${remotePath}/${relToMapping}` : remotePath,
-                directoryId: currentAbsKey === fullKey ? (info.directoryId || null) : null,
-            };
-        }
-    }
-
-    return null;
-}
-
 interface UseFileTreeActionsOptions {
     repo: FileSystemNoteRepository;
     hasTeamVault: boolean;
     teamDirectories: Map<string, any>;
-    activeMappings: Map<string, string>;
-    teamDirectoryOptions: string[];
-    removeMapping: (matchRef: 'source' | 'target', prefixMatch: string) => Promise<void>;
-    refreshTeamData: (vaultId: string) => void;
+
+
     setEditingPath: (path: string | null) => void;
     onSelectNote: (note: Note) => void;
     onNoteDeleted?: (id: string) => void;
@@ -145,10 +48,8 @@ export function useFileTreeActions({
     repo,
     hasTeamVault,
     teamDirectories,
-    activeMappings,
-    teamDirectoryOptions,
-    removeMapping,
-    refreshTeamData,
+
+
     setEditingPath,
     onSelectNote,
     onNoteDeleted,
@@ -158,19 +59,29 @@ export function useFileTreeActions({
     const { t } = useTranslation();
     const { root, refreshNode, removeNode, toggleFolder } = useFileSystemStore();
 
-    // ── Promote 防重入 ──
-    const [isPromoting, setIsPromoting] = useState(false);
-
     // ── handleDelete ──
     const handleDelete = async (item: FileSystemItem) => {
         const config = syncService.getConfig();
-        const sessionTeamVaultId = useSessionStore.getState().teamVaultId;
-        const teamDeleteTarget = hasTeamVault
-            ? await resolveTeamDeleteTarget(item.path, repo?.rootDir, sessionTeamVaultId, teamDirectories, activeMappings)
-            : null;
+        const sessionTeamVaultId = organizationDestination(repo.rootDir)?.vaultId;
+        if (sessionTeamVaultId && !config) {
+            toast.error(t('team.delete_validation_failed', '请连接 Slash Server 后重试。'));
+            return;
+        }
+        const remotePath = getRelativePath(item.path, repo.rootDir);
+        let teamDeleteTarget: TeamDeleteTarget | null = null;
+        if (sessionTeamVaultId) {
+            try {
+                const directoryId = item.type === 'folder' ? (await organizationDirectory(repo.rootDir, remotePath)).id : null;
+                teamDeleteTarget = { vaultId: sessionTeamVaultId, remotePath, directoryId };
+            } catch (error) {
+                toast.error(String(error));
+                return;
+            }
+        }
         let targetRemotePath = teamDeleteTarget?.remotePath || '';
         let currentTeamVaultId = teamDeleteTarget?.vaultId || '';
 
+        let fileId: string | undefined;
         // [前哨防御 1]: 防御单个"他人名下"文件的越权处决
         if (item.type === 'file' && teamDeleteTarget) {
             try {
@@ -179,6 +90,7 @@ export function useFileTreeActions({
                 const { metadataService } = await import('@/core/metadata/MetadataService');
                 const { metadata } = metadataService.parse(item.path, content);
 
+                fileId = typeof metadata.slash_id === 'string' ? metadata.slash_id : undefined;
                 const currentUserName = useSessionStore.getState().displayName;
                 if (metadata.editor && currentUserName && metadata.editor !== currentUserName) {
                     const { message } = await import('@tauri-apps/plugin-dialog');
@@ -263,17 +175,17 @@ export function useFileTreeActions({
                         );
                     } else {
                         toastId = toast.loading(t('team.deleting_file', '正在粉碎云端文件...'));
-                        await teamService.deleteFile(config.serverUrl, config.accessToken, currentTeamVaultId, targetRemotePath, false);
+                        await teamService.deleteFile(config.serverUrl, config.accessToken, currentTeamVaultId, targetRemotePath, false, fileId);
                     }
                     toast.dismiss(toastId);
 
 
-                    // 清理 unified_sync_state.json 中的 team_hash
+                    // 清理 org-sync-state.json 中的 team_hash
                     const vaultRoot = repo?.rootDir;
                     if (vaultRoot) {
                         try {
                             const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
-                            const statePath = `${vaultRoot}/.slash/unified_sync_state.json`;
+                            const statePath = `${vaultRoot}/.slash/org-sync-state.json`;
                             const stateStr = await readTextFile(statePath);
                             const state = JSON.parse(stateStr);
                             let stateChanged = false;
@@ -299,12 +211,6 @@ export function useFileTreeActions({
                         } catch (e) {
                             console.warn('[useFileTreeActions] Cleanly scrub unified_sync_state failed (non-fatal):', e);
                         }
-                    }
-
-                    // 清理 team_path_mappings.json 的本地绑定映射
-                    if (vaultRoot && activeMappings.size > 0) {
-                        const currentRelPath = getRelativePath(item.path, vaultRoot).replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-                        await removeMapping('source', currentRelPath);
                     }
 
                 } catch (e: any) {
@@ -402,6 +308,7 @@ export function useFileTreeActions({
         let newPath = oldPath;
 
         try {
+            const organization = organizationDestination(repo.rootDir);
             if (item.type === 'file' && item.name.endsWith('.md')) {
                 const newTitle = newName.replace(/\.md$/, '');
 
@@ -415,7 +322,13 @@ export function useFileTreeActions({
                     return;
                 }
 
-                newPath = await repo.renameNote(item.path, newTitle);
+                const {join} = await import('@tauri-apps/api/path');
+                newPath = await join(getParentPath(oldPath), newTitle+'.md');
+                if (organization) await renameOrganizationItem(repo.rootDir,oldPath,newPath,false);
+                const fs = await import('@tauri-apps/plugin-fs');
+                if (!organization || await fs.exists(oldPath) || !await fs.exists(newPath)) {
+                    newPath = await repo.renameNote(item.path, newTitle);
+                }
             } else {
                 const { join } = await import('@tauri-apps/api/path');
                 const { rename } = await import('@tauri-apps/plugin-fs');
@@ -424,127 +337,14 @@ export function useFileTreeActions({
                 const parentPath = item.path.substring(0, item.path.lastIndexOf(separator));
                 newPath = await join(parentPath, newName);
 
-                await rename(item.path, newPath);
+                if (organization) await renameOrganizationItem(repo.rootDir,oldPath,newPath,true);
+                const fs = await import('@tauri-apps/plugin-fs');
+                if (!organization || await fs.exists(oldPath) || !await fs.exists(newPath)) await rename(item.path, newPath);
             }
 
             const separator = item.path.includes('\\') ? '\\' : '/';
             const parentPath = item.path.substring(0, item.path.lastIndexOf(separator));
             await refreshNode(parentPath);
-
-            // 目录改名后同步更新 team_path_mappings.json + 服务端
-            if (item.type === 'folder' && repo?.rootDir && activeMappings.size > 0) {
-                const vaultRoot = repo.rootDir;
-                const oldRelative = getRelativePath(oldPath, vaultRoot);
-                const newRelative = getRelativePath(newPath, vaultRoot);
-                const oldNorm = oldRelative.replace(/\\/g, '/').replace(/\/$/, '');
-                const newNorm = newRelative.replace(/\\/g, '/').replace(/\/$/, '');
-
-                let updated = false;
-                const newMappings: Record<string, string> = {};
-                const renameRequests: Array<{ oldRemote: string; newRemote: string; directoryId?: string | null }> = [];
-                for (const [src, tgt] of activeMappings) {
-                    const srcNorm = src.replace(/\\/g, '/').replace(/\/$/, '');
-                    if (srcNorm === oldNorm || srcNorm.startsWith(oldNorm + '/')) {
-                        const updatedSrc = newNorm + srcNorm.slice(oldNorm.length);
-                        const tgtNorm = tgt.replace(/\\/g, '/').replace(/\/$/, '');
-                        const tgtParent = tgtNorm.includes('/') ? tgtNorm.substring(0, tgtNorm.lastIndexOf('/')) : '';
-                        const updatedRootTgt = tgtParent ? `${tgtParent}/${newName}` : newName;
-                        const updatedTgt = updatedRootTgt + srcNorm.slice(oldNorm.length);
-                        newMappings[updatedSrc] = updatedTgt;
-                        updated = true;
-
-                        if (srcNorm === oldNorm && tgt !== updatedTgt) {
-                            renameRequests.push({ oldRemote: tgt, newRemote: updatedTgt });
-                        }
-                    } else {
-                        newMappings[src] = tgt;
-                    }
-                }
-                if (updated) {
-                    try {
-                        const { writeTextFile, readTextFile } = await import('@tauri-apps/plugin-fs');
-                        const teamVaultId = useSessionStore.getState().teamVaultId;
-
-                        if (teamVaultId) {
-                            try {
-                                const v3Path = `${vaultRoot}/.slash/team_directory_mappings.json`;
-                                const raw = await readTextFile(v3Path);
-                                const data = JSON.parse(raw);
-                                const directories = data?.teams?.[teamVaultId]?.directories;
-                                if (directories && typeof directories === 'object') {
-                                    for (const [directoryId, mapping] of Object.entries(directories) as Array<[string, any]>) {
-                                        if (mapping?.status !== 'active') continue;
-                                        const srcNorm = String(mapping.local_path || '').replace(/\\/g, '/').replace(/\/$/, '');
-                                        if (srcNorm === oldNorm || srcNorm.startsWith(oldNorm + '/')) {
-                                            const updatedSrc = newNorm + srcNorm.slice(oldNorm.length);
-                                            const remoteNorm = String(mapping.remote_path || '').replace(/\\/g, '/').replace(/\/$/, '');
-                                            const remoteParent = remoteNorm.includes('/') ? remoteNorm.substring(0, remoteNorm.lastIndexOf('/')) : '';
-                                            const updatedRootRemote = remoteParent ? `${remoteParent}/${newName}` : newName;
-                                            const updatedRemote = updatedRootRemote + srcNorm.slice(oldNorm.length);
-
-                                            if (srcNorm === oldNorm) {
-                                                const existing = renameRequests.find(req => req.oldRemote === mapping.remote_path);
-                                                if (existing) {
-                                                    existing.directoryId = directoryId;
-                                                } else if (mapping.remote_path !== updatedRemote) {
-                                                    renameRequests.push({
-                                                        oldRemote: mapping.remote_path,
-                                                        newRemote: updatedRemote,
-                                                        directoryId,
-                                                    });
-                                                }
-                                            }
-
-                                            mapping.local_path = updatedSrc;
-                                            mapping.remote_path = updatedRemote;
-                                        }
-                                    }
-                                    await writeTextFile(v3Path, JSON.stringify(data, null, 2));
-                                }
-                            } catch {
-                                // v3 mapping may not exist for older vaults; legacy mapping below remains as fallback.
-                            }
-
-                            for (const req of renameRequests) {
-                                const config = syncService.getConfig();
-                                if (config) {
-                                    try {
-                                        const { teamService } = await import('@/services/TeamService');
-                                        await teamService.renameDirectory(
-                                            config.serverUrl, config.accessToken,
-                                            teamVaultId, req.oldRemote, req.newRemote, req.directoryId,
-                                        );
-                                    } catch (e) {
-                                        console.warn('[useFileTreeActions] Server rename failed, rolling back:', e);
-                                        const { rename } = await import('@tauri-apps/plugin-fs');
-                                        await rename(newPath, oldPath);
-                                        await refreshNode(parentPath);
-                                        const { message } = await import('@tauri-apps/plugin-dialog');
-                                        await message(t('team.permission_denied_rename_dir', '您没有权限重命名该团队目录，请联系管理员。'), { title: t('team.permission_denied_title', '越权提示'), kind: 'error' });
-                                        return;
-                                    }
-                                }
-                            }
-
-                            const mappingPath = `${vaultRoot}/.slash/team_path_mappings.json`;
-                            
-                            let dataObj: any = { teams: {} };
-                            try {
-                                const raw = await readTextFile(mappingPath);
-                                dataObj = JSON.parse(raw);
-                                if (!dataObj.teams) dataObj.teams = {};
-                            } catch { }
-
-                            dataObj.teams[teamVaultId] = newMappings;
-
-                            await writeTextFile(mappingPath, JSON.stringify(dataObj, null, 2));
-                        }
-                        // The file watcher in useTeamDirectoryMapping will automatically reload activeMappings
-                    } catch (e) {
-                        console.warn('[useFileTreeActions] Failed to update team mappings after rename:', e);
-                    }
-                }
-            }
 
             if (onNoteRenamed && item.type === 'file') {
                 onNoteRenamed(oldPath, newPath);
@@ -668,7 +468,7 @@ export function useFileTreeActions({
     // ── handleMoveFile ──
     const handleMoveFile = async (sourcePath: string, destFolder: string) => {
         // 团队目录内的本地树移动必须走 Team API，由服务端按 Owner/editor 规则裁决。
-        if (hasTeamVault && teamDirectories.size > 0) {
+        if (hasTeamVault) {
             const teamMoveResult = await moveTeamMappedItemFromLocalTree({
                 rootDir: repo?.rootDir,
                 sourcePath,
@@ -677,6 +477,7 @@ export function useFileTreeActions({
                 teamDirectories,
                 t,
             });
+            if (!teamMoveResult.handled) return;
             if (teamMoveResult.handled) {
                 if (teamMoveResult.newPath && sourcePath.endsWith('.md')) {
                     onNoteRenamed?.(sourcePath, teamMoveResult.newPath);
@@ -709,139 +510,6 @@ export function useFileTreeActions({
         }
     };
 
-    // ── handlePromoteToTeam ──
-    const handlePromoteToTeam = async (item: FileSystemItem, targetParaDir: string) => {
-        if (isPromoting) return;
-        
-        // 🛡️ HARD GATE: 阻止在维护模式下发起 Promote
-        if (useSessionStore.getState().isAdminManageMode) {
-            toast.error(t('team.maintenance_promote_hint', '维护模式下禁止操作'), { id: 'promote-team' });
-            return;
-        }
-
-        setIsPromoting(true);
-
-        const teamVaultId = useSessionStore.getState().teamVaultId;
-        const teamVaultName = useSessionStore.getState().teamVaultName || t('team.space_name');
-
-        if (!teamVaultId || !repo?.rootDir) {
-            toast.error(t('team.load_failed', { error: 'Team vault not found' }));
-            setIsPromoting(false);
-            return;
-        }
-
-        const currentVaultPath = repo!.rootDir;
-        const sourceDir = getRelativePath(item.path, currentVaultPath);
-
-        const sourceDirNorm = sourceDir.replace(/\\/g, '/').replace(/\/$/, '');
-        for (const [existingSource, existingTarget] of activeMappings) {
-            const existingNorm = existingSource.replace(/\\/g, '/').replace(/\/$/, '');
-
-            // 🛡️ FIX BUG-B11: 完全相同的源目录 → 拒绝重复 Promote
-            if (sourceDirNorm === existingNorm) {
-                toast.error(
-                    t('team.promote_already_promoted', {
-                        name: item.name,
-                        target: existingTarget,
-                        defaultValue: `「${item.name}」已推送至团队空间 (${existingTarget})，不可重复推送`,
-                    }),
-                    { id: 'promote-team' },
-                );
-                setIsPromoting(false);
-                return;
-            }
-
-            if (existingNorm.startsWith(sourceDirNorm + '/')) {
-                alert(t('team.promote_conflict_child', { child: existingTarget, parent: item.name }));
-                setIsPromoting(false);
-                return;
-            }
-        }
-
-        let targetDir = `${targetParaDir}/${item.name}`;
-
-        // 🛡️ OPT-04: Promote 必须保持原有 PARA 根一致
-        // 01_Projects/X → 只能 Promote 到 01_PROJECTS/，不能跨到 02_AREAS/
-        const sourceParaRoot = sourceDir.split('/')[0]; // e.g. "01_Projects"
-        const targetParaRoot = targetParaDir.split('/')[0]; // e.g. "01_PROJECTS"
-        const sourcePrefix = sourceParaRoot.split('_')[0]; // "01"
-        const targetPrefix = targetParaRoot.split('_')[0]; // "01"
-        if (sourcePrefix !== targetPrefix) {
-            toast.error(
-                t('team.promote_para_mismatch', {
-                    source: sourceParaRoot,
-                    target: targetParaRoot,
-                    defaultValue: `「${sourceParaRoot}」不能推送到「${targetParaRoot}」，请选择对应的 PARA 根目录`,
-                }),
-                { id: 'promote-team' },
-            );
-            setIsPromoting(false);
-            return;
-        }
-
-        const normalizeTeamPath = (value: string) => value.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-        const existingTeamDirs = new Set([
-            ...teamDirectoryOptions,
-            ...Array.from(activeMappings.values()),
-        ].map(normalizeTeamPath));
-
-        const isMappedToTarget = Array.from(activeMappings.entries()).some(([existingSource, existingTarget]) => (
-            normalizeTeamPath(existingSource) === normalizeTeamPath(sourceDir)
-            && normalizeTeamPath(existingTarget) === normalizeTeamPath(targetDir)
-        ));
-
-        if (!isMappedToTarget && existingTeamDirs.has(normalizeTeamPath(targetDir))) {
-            const currentUserLabel = (
-                useSessionStore.getState().displayName
-                || useSessionStore.getState().teamUsername
-                || 'member'
-            ).replace(/[\\/:*?"<>|]/g, '').trim() || 'member';
-
-            const baseTargetDir = `${targetParaDir}/${item.name} - ${currentUserLabel}`;
-            targetDir = baseTargetDir;
-            let suffix = 2;
-            while (existingTeamDirs.has(normalizeTeamPath(targetDir))) {
-                targetDir = `${baseTargetDir} ${suffix}`;
-                suffix += 1;
-            }
-        }
-
-        toast.loading(t('team.promote_pushing', { name: item.name, target: `${teamVaultName}/${targetDir}` }), { id: 'promote-team' });
-
-        const { autoSyncManager } = await import('@/services/AutoSyncManager');
-        await autoSyncManager.pauseForPromote();
-
-        try {
-            const editorName = useSessionStore.getState().displayName || undefined;
-            const count = await syncService.pushDirectoryToTeam(currentVaultPath, sourceDir, targetDir, teamVaultId, editorName);
-
-            if (count > 0) {
-                toast.success(t('team.promote_success', { name: item.name, target: targetDir, count }), { id: 'promote-team' });
-            } else {
-                toast.success(t('team.promote_synced', { name: item.name, target: targetDir }), { id: 'promote-team' });
-            }
-
-            refreshTeamData(teamVaultId);
-            window.dispatchEvent(new CustomEvent('team:directories-changed', {
-                detail: { vaultId: teamVaultId }
-            }));
-        } catch (err) {
-            const errMsg = String(err);
-            console.error('[Promote] push failed:', err);
-            if (errMsg.includes('EMPTY_DIR:')) {
-                toast.dismiss('promote-team');
-                setTimeout(() => {
-                    alert(t('team.promote_empty_dir', { name: item.name }));
-                }, 100);
-            } else {
-                toast.error(t('team.promote_failed') + `: ${errMsg}`, { id: 'promote-team' });
-            }
-        } finally {
-            setIsPromoting(false);
-            autoSyncManager.resumeAfterPromote();
-        }
-    };
-
     return {
         handleDelete,
         confirmRename,
@@ -851,6 +519,5 @@ export function useFileTreeActions({
         handleDuplicate,
         handleReveal,
         handleMoveFile,
-        handlePromoteToTeam,
     };
 }

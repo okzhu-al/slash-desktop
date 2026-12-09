@@ -8,13 +8,14 @@ import slashLogo from '@/assets/icon.png';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 interface WelcomeScreenProps {
+    showVaultList?: boolean;
     onVaultOpened: (path: string) => void;
 }
 
-export const WelcomeScreen = ({ onVaultOpened }: WelcomeScreenProps) => {
+export const WelcomeScreen = ({ onVaultOpened, showVaultList = false }: WelcomeScreenProps) => {
     const { t } = useTranslation();
     const [isCreating, setIsCreating] = useState(false);
-    const [isVaultListOpen, setIsVaultListOpen] = useState(false);
+    const [isVaultListOpen, setIsVaultListOpen] = useState(showVaultList);
     const [availableVaults, setAvailableVaults] = useState<VaultInfo[]>([]);
     const vaultListRef = useRef<HTMLDivElement>(null);
 
@@ -159,7 +160,7 @@ export const WelcomeScreen = ({ onVaultOpened }: WelcomeScreenProps) => {
 
                     {/* Vault List Dropdown */}
                     {isVaultListOpen && availableVaults.length > 0 && (
-                        <div className="absolute top-full left-0 right-0 mt-2 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                        <div data-vault-list={showVaultList ? "after-split" : "recent"} className="absolute top-full left-0 right-0 mt-2 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
                             {availableVaults
                                 .sort((a, b) => b.lastUsed - a.lastUsed)
                                 .map((vault) => (

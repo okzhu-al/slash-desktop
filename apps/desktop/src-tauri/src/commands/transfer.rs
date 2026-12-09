@@ -24,7 +24,7 @@ pub fn transfer_get_queue(
 
 /// 入队上传任务
 #[tauri::command]
-pub fn transfer_enqueue_upload(
+pub async fn transfer_enqueue_upload(
     db: tauri::State<'_, DbStateWrapper>,
     app: tauri::AppHandle,
     vault_id: String,
@@ -32,6 +32,8 @@ pub fn transfer_enqueue_upload(
     asset_path: String,
     total_bytes: u64,
 ) -> Result<bool, String> {
+    let _work = crate::vault_open::WORK.read().await;
+    crate::vault_service::authorize(&db, None, Some(&vault_id))?;
     let conn_guard = db.0.connection.lock().unwrap();
     let conn = conn_guard.as_ref().ok_or("Database not initialized")?;
     let actually_new = TransferManager::enqueue_upload(conn, &vault_id, &hash, &asset_path, total_bytes)?;
@@ -46,13 +48,15 @@ pub fn transfer_enqueue_upload(
 
 /// 入队下载任务 — 返回 { task_id, action }
 #[tauri::command]
-pub fn transfer_enqueue_download(
+pub async fn transfer_enqueue_download(
     db: tauri::State<'_, DbStateWrapper>,
     vault_id: String,
     hash: String,
     asset_path: String,
     total_bytes: u64,
 ) -> Result<(i64, String), String> {
+    let _work = crate::vault_open::WORK.read().await;
+    crate::vault_service::authorize(&db, None, Some(&vault_id))?;
     let conn_guard = db.0.connection.lock().unwrap();
     let conn = conn_guard.as_ref().ok_or("Database not initialized")?;
     let vault_path = db.0.vault_path.lock().unwrap().clone()
@@ -65,11 +69,13 @@ pub fn transfer_enqueue_download(
 
 /// 恢复缺失的本地 asset（前端 404 时调用）
 #[tauri::command]
-pub fn transfer_recover_missing_asset(
+pub async fn transfer_recover_missing_asset(
     db: tauri::State<'_, DbStateWrapper>,
     app: tauri::AppHandle,
     asset_path: String,
 ) -> Result<String, String> {
+    let _work = crate::vault_open::WORK.read().await;
+    crate::vault_service::authorize(&db, None, None)?;
     let conn_guard = db.0.connection.lock().unwrap();
     let conn = conn_guard.as_ref().ok_or("Database not initialized")?;
     let vault_path = db.0.vault_path.lock().unwrap().clone()
@@ -89,21 +95,25 @@ pub fn transfer_recover_missing_asset(
 
 /// 重试失败任务
 #[tauri::command]
-pub fn transfer_retry_task(
+pub async fn transfer_retry_task(
     db: tauri::State<'_, DbStateWrapper>,
     id: i64,
 ) -> Result<bool, String> {
+    let _work = crate::vault_open::WORK.read().await;
+    let org = crate::vault_service::authorize(&db, None, None)?;
     let conn_guard = db.0.connection.lock().unwrap();
     let conn = conn_guard.as_ref().ok_or("Database not initialized")?;
-    TransferManager::retry_failed(conn, id)
+    TransferManager::retry_failed(conn, id, &org.vault_id)
 }
 
 /// 清除已完成任务
 #[tauri::command]
-pub fn transfer_clear_completed(
+pub async fn transfer_clear_completed(
     db: tauri::State<'_, DbStateWrapper>,
 ) -> Result<usize, String> {
+    let _work = crate::vault_open::WORK.read().await;
+    let org = crate::vault_service::authorize(&db, None, None)?;
     let conn_guard = db.0.connection.lock().unwrap();
     let conn = conn_guard.as_ref().ok_or("Database not initialized")?;
-    TransferManager::clear_completed(conn)
+    TransferManager::clear_completed(conn, &org.vault_id)
 }

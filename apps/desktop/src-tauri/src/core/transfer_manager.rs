@@ -87,10 +87,10 @@ impl TransferManager {
     // ============================================================
 
     /// 崩溃恢复：将所有 active 任务重置为 pending
-    pub fn recover_active_tasks(conn: &Connection) -> Result<usize, String> {
+    pub fn recover_active_tasks(conn: &Connection, vault_id: &str) -> Result<usize, String> {
         let count = conn.execute(
-            "UPDATE transfer_queue SET status = 'pending', upload_id = NULL, updated_at = unixepoch() WHERE status = 'active'",
-            [],
+            "UPDATE transfer_queue SET status = 'pending', upload_id = NULL, updated_at = unixepoch() WHERE status = 'active' AND vault_id = ?1",
+            [vault_id],
         ).map_err(|e| format!("Failed to recover active tasks: {e}"))?;
         if count > 0 {
             log::info!("🔄 [TransferManager] recovered {} active tasks → pending", count);
@@ -99,8 +99,8 @@ impl TransferManager {
         // 🧹 脏数据清理：删除 total_bytes=0 的 completed upload 记录
         // 这些是 Phase 6 方向判定 bug 遗留的无效记录（0 字节占位文件误入 upload 队列）
         let dirty = conn.execute(
-            "DELETE FROM transfer_queue WHERE direction = 'upload' AND status = 'completed' AND total_bytes = 0 AND asset_path LIKE 'assets/%'",
-            [],
+            "DELETE FROM transfer_queue WHERE direction = 'upload' AND status = 'completed' AND total_bytes = 0 AND asset_path LIKE 'assets/%' AND vault_id = ?1",
+            [vault_id],
         ).map_err(|e| format!("Failed to clean dirty records: {e}"))?;
         if dirty > 0 {
             log::info!("🧹 [TransferManager] cleaned {} dirty upload records (completed with 0 bytes)", dirty);
@@ -351,43 +351,16 @@ impl TransferManager {
             }
         }
 
-        // 优先级 1: unified_sync_state — team_hash
+        let vault_id = crate::vault_service::organization(vault_path, None, None)?.vault_id;
         let state = crate::commands::sync::state::load_unified_state(vault_path);
-        if let Some(file_state) = state.get(asset_path) {
-            if !file_state.team_hash.is_empty() {
-                // 从 transfer_queue 查找 vault_id
-                let vault_id = Self::find_vault_id_for_hash(conn, &file_state.team_hash, "download")
-                    .or_else(|| Self::find_vault_id_for_hash(conn, &file_state.team_hash, "upload"))
-                    .or_else(|| Self::find_any_vault_id(conn));
-
-                if let Some(vid) = vault_id {
-                    log::info!(
-                        "[TransferManager] recover via unified_state team_hash: path={} hash={} vault={}",
-                        asset_path, &file_state.team_hash[..8.min(file_state.team_hash.len())], &vid[..8.min(vid.len())]
-                    );
-                    return Self::enqueue_download(conn, &vid, &file_state.team_hash, asset_path, 0, vault_path);
-                }
-            }
-            // 优先级 2: personal_hash
-            if !file_state.personal_hash.is_empty() {
-                let vault_id = Self::find_vault_id_for_hash(conn, &file_state.personal_hash, "download")
-                    .or_else(|| Self::find_vault_id_for_hash(conn, &file_state.personal_hash, "upload"))
-                    .or_else(|| Self::find_any_vault_id(conn));
-
-                if let Some(vid) = vault_id {
-                    log::info!(
-                        "[TransferManager] recover via unified_state personal_hash: path={} hash={} vault={}",
-                        asset_path, &file_state.personal_hash[..8.min(file_state.personal_hash.len())], &vid[..8.min(vid.len())]
-                    );
-                    return Self::enqueue_download(conn, &vid, &file_state.personal_hash, asset_path, 0, vault_path);
-                }
-            }
+        if let Some(file) = state.get(asset_path).filter(|file| !file.team_hash.is_empty()) {
+            return Self::enqueue_download(conn, &vault_id, &file.team_hash, asset_path, 0, vault_path);
         }
 
         // 优先级 3: transfer_queue fallback — 查找该 asset_path 的最近一条记录
         let fallback: Option<(String, String, i64)> = conn.query_row(
-            "SELECT vault_id, hash, total_bytes FROM transfer_queue WHERE asset_path = ?1 AND direction = 'download' ORDER BY updated_at DESC LIMIT 1",
-            rusqlite::params![asset_path],
+            "SELECT vault_id, hash, total_bytes FROM transfer_queue WHERE asset_path = ?1 AND vault_id = ?2 AND direction = 'download' ORDER BY updated_at DESC LIMIT 1",
+            rusqlite::params![asset_path, vault_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).ok();
 
@@ -406,41 +379,23 @@ impl TransferManager {
         Err("NotRecoverable: no sync state or transfer record found".into())
     }
 
-    /// 辅助：从 transfer_queue 查找给定 hash 的 vault_id
-    fn find_vault_id_for_hash(conn: &Connection, hash: &str, direction: &str) -> Option<String> {
-        conn.query_row(
-            "SELECT vault_id FROM transfer_queue WHERE hash = ?1 AND direction = ?2 ORDER BY updated_at DESC LIMIT 1",
-            rusqlite::params![hash, direction],
-            |row| row.get(0),
-        ).ok()
-    }
-
-    /// 辅助：从 transfer_queue 获取任意 vault_id（最后手段）
-    fn find_any_vault_id(conn: &Connection) -> Option<String> {
-        conn.query_row(
-            "SELECT DISTINCT vault_id FROM transfer_queue ORDER BY updated_at DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        ).ok()
-    }
-
     /// 原子 claim：将 pending → active，返回被 claim 的任务（短事务）
-    fn claim_pending_tasks(conn: &Connection, limit: usize) -> Result<Vec<TransferTask>, String> {
+    fn claim_pending_tasks(conn: &Connection, limit: usize, vault_id: &str) -> Result<Vec<TransferTask>, String> {
         // 先标记
         conn.execute(
             "UPDATE transfer_queue SET status = 'active', updated_at = unixepoch() \
-             WHERE id IN (SELECT id FROM transfer_queue WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?1)",
-            rusqlite::params![limit as i64],
+             WHERE id IN (SELECT id FROM transfer_queue WHERE status = 'pending' AND vault_id = ?2 ORDER BY created_at ASC LIMIT ?1)",
+            rusqlite::params![limit as i64, vault_id],
         ).map_err(|e| format!("claim failed: {e}"))?;
 
         // 再读取刚 claimed 的
         let mut stmt = conn.prepare(
             "SELECT id, vault_id, hash, asset_path, direction, status, upload_id, \
              total_bytes, transferred_bytes, chunk_size, retry_count, max_retries, error_message \
-             FROM transfer_queue WHERE status = 'active' ORDER BY created_at ASC LIMIT ?1"
+             FROM transfer_queue WHERE status = 'active' AND vault_id = ?2 ORDER BY created_at ASC LIMIT ?1"
         ).map_err(|e| format!("prepare failed: {e}"))?;
 
-        let rows = stmt.query_map(rusqlite::params![limit as i64], |row| {
+        let rows = stmt.query_map(rusqlite::params![limit as i64, vault_id], |row| {
             Ok(TransferTask {
                 id: row.get(0)?,
                 vault_id: row.get(1)?,
@@ -517,18 +472,18 @@ impl TransferManager {
     }
 
     /// 重试失败任务
-    pub fn retry_failed(conn: &Connection, id: i64) -> Result<bool, String> {
+    pub fn retry_failed(conn: &Connection, id: i64, vault_id: &str) -> Result<bool, String> {
         let affected = conn.execute(
             "UPDATE transfer_queue SET status = 'pending', retry_count = retry_count + 1, error_message = NULL, updated_at = unixepoch() \
-             WHERE id = ?1 AND status = 'failed' AND retry_count < max_retries",
-            rusqlite::params![id],
+             WHERE id = ?1 AND vault_id = ?2 AND status = 'failed' AND retry_count < max_retries",
+            rusqlite::params![id, vault_id],
         ).map_err(|e| format!("Failed to retry task: {e}"))?;
         Ok(affected > 0)
     }
 
     /// 清除已完成的任务
-    pub fn clear_completed(conn: &Connection) -> Result<usize, String> {
-        let count = conn.execute("DELETE FROM transfer_queue WHERE status = 'completed'", [])
+    pub fn clear_completed(conn: &Connection, vault_id: &str) -> Result<usize, String> {
+        let count = conn.execute("DELETE FROM transfer_queue WHERE status = 'completed' AND vault_id = ?1", [vault_id])
             .map_err(|e| format!("Failed to clear completed: {e}"))?;
         Ok(count)
     }
@@ -537,14 +492,26 @@ impl TransferManager {
     // Scheduler
     // ============================================================
 
-    /// 启动后台 scheduler loop（在 app setup 中调用一次）
+    /// Called only while holding the exclusive vault work lease. Workers that
+    /// had already claimed a task have finished updating its queue row.
+    pub fn stop_scheduler(app: &tauri::AppHandle) {
+        use tauri::Manager;
+        if let Some(task) = app.state::<crate::state::TransferSchedulerState>().0.lock().unwrap().take() {
+            task.abort();
+        }
+    }
+
+    /// Start only after the selected vault database is open and writable.
     pub fn start_scheduler(app: tauri::AppHandle) {
+        use tauri::Manager;
+        Self::stop_scheduler(&app);
+        let owner = app.clone();
         let notify = {
             use tauri::Manager;
             app.state::<crate::state::TransferNotifyState>().0.clone()
         };
 
-        tauri::async_runtime::spawn(async move {
+        let worker = tauri::async_runtime::spawn(async move {
             log::info!("🚀 [TransferScheduler] scheduler started (tick={}s, max_concurrent={})", TICK_INTERVAL_SECS, MAX_CONCURRENT);
             let tick_duration = tokio::time::Duration::from_secs(TICK_INTERVAL_SECS);
 
@@ -562,18 +529,20 @@ impl TransferManager {
                 Self::process_tick(&app).await;
             }
         });
+        *owner.state::<crate::state::TransferSchedulerState>().0.lock().unwrap() = Some(worker);
     }
 
     /// 单次 tick：claim pending 任务并执行
     async fn process_tick(app: &tauri::AppHandle) {
         use tauri::Manager;
 
+        let _work = crate::vault_open::WORK.read().await;
         // 1. 读取凭据
-        let (server_url, access_token) = {
+        let (server_url, access_token, authorized_root) = {
             let session = app.state::<crate::state::SessionStateWrapper>();
             let s = session.0.lock().unwrap();
             match (&s.active_server_url, &s.cached_access_token) {
-                (Some(u), Some(t)) => (u.clone(), t.clone()),
+                (Some(u), Some(t)) => (u.clone(), t.clone(), s.transfer_root.clone()),
                 _ => {
                     log::debug!("[TransferScheduler] tick skipped: no active session (server_url={}, token={})",
                         s.active_server_url.is_some(), s.cached_access_token.is_some());
@@ -583,19 +552,11 @@ impl TransferManager {
         };
 
         // 2. 读取 vault_path
-        let vault_path = {
-            let db = app.state::<crate::state::DbStateWrapper>();
-            let guard = db.0.vault_path.lock().unwrap();
-            guard.clone()
-        };
-        let vault_path = match vault_path {
-            Some(p) => p,
-            None => {
-                log::debug!("[TransferScheduler] tick skipped: vault_path not set");
-                return;
-            }
-        };
+        let db = app.state::<crate::state::DbStateWrapper>();
+        let Ok(vault_path) = crate::vault_open::active_root(&db) else { return };
+        if authorized_root.as_ref() != Some(&vault_path) { return; }
 
+        let Ok(org) = crate::vault_service::organization(&vault_path, Some(&server_url), None) else { return };
         // 3. 查询当前队列状态，计算可用容量
         let (pending_count, active_count) = {
             let db = app.state::<crate::state::DbStateWrapper>();
@@ -603,11 +564,11 @@ impl TransferManager {
             match conn_guard.as_ref() {
                 Some(conn) => {
                     let pending: i32 = conn.query_row(
-                        "SELECT COUNT(*) FROM transfer_queue WHERE status = 'pending'", [],
+                        "SELECT COUNT(*) FROM transfer_queue WHERE status = 'pending' AND vault_id = ?1", [&org.vault_id],
                         |row| row.get(0),
                     ).unwrap_or(0);
                     let active: i32 = conn.query_row(
-                        "SELECT COUNT(*) FROM transfer_queue WHERE status = 'active'", [],
+                        "SELECT COUNT(*) FROM transfer_queue WHERE status = 'active' AND vault_id = ?1", [&org.vault_id],
                         |row| row.get(0),
                     ).unwrap_or(0);
                     (pending, active)
@@ -640,7 +601,7 @@ impl TransferManager {
             let db = app.state::<crate::state::DbStateWrapper>();
             let conn_guard = db.0.connection.lock().unwrap();
             match conn_guard.as_ref() {
-                Some(conn) => match Self::claim_pending_tasks(conn, capacity) {
+                Some(conn) => match Self::claim_pending_tasks(conn, capacity, &org.vault_id) {
                     Ok(t) => t,
                     Err(e) => {
                         log::error!("[TransferScheduler] claim error: {e}");
@@ -761,7 +722,7 @@ impl TransferManager {
         // 如果已有 upload_id，先检查 session 状态
         let upload_id = if let Some(ref existing_uid) = task.upload_id {
             log::debug!("[TransferManager] checking existing upload session: {}", existing_uid);
-            let status_resp = client.get(format!("{base}/api/sync/assets/uploads/{existing_uid}/status"))
+            let status_resp = client.get(format!("{base}/api/v2/sync/assets/uploads/{existing_uid}"))
                 .header("Authorization", format!("Bearer {access_token}"))
                 .send().await;
 
@@ -810,7 +771,7 @@ impl TransferManager {
             let end = ((i + 1) * chunk_size).min(file_data.len());
             let chunk = &file_data[start..end];
 
-            let resp = client.put(format!("{base}/api/sync/assets/chunk/{upload_id}?index={i}"))
+            let resp = client.put(format!("{base}/api/v2/sync/assets/chunk/{upload_id}?index={i}"))
                 .header("Authorization", format!("Bearer {access_token}"))
                 .body(chunk.to_vec())
                 .send().await
@@ -837,7 +798,7 @@ impl TransferManager {
 
         // Commit
         log::debug!("[TransferManager] committing upload session {}", upload_id);
-        let resp = client.post(format!("{base}/api/sync/assets/commit/{upload_id}"))
+        let resp = client.post(format!("{base}/api/v2/sync/assets/commit/{upload_id}"))
             .header("Authorization", format!("Bearer {access_token}"))
             .send().await
             .map_err(|e| format!("Upload commit failed: {e}"))?;
@@ -886,7 +847,7 @@ impl TransferManager {
                 .file_name().map(|n| n.to_string_lossy().to_string()),
         };
 
-        let resp = client.post(format!("{base}/api/sync/assets/init"))
+        let resp = client.post(format!("{base}/api/v2/sync/assets/init"))
             .header("Authorization", format!("Bearer {access_token}"))
             .json(&init_req)
             .send().await
@@ -923,7 +884,7 @@ impl TransferManager {
         let client = reqwest::Client::new();
         let base = server_url.trim_end_matches('/');
 
-        let head_resp = client.head(format!("{base}/api/sync/assets/blob/{}/{}", task.vault_id, task.hash))
+        let head_resp = client.head(format!("{base}/api/v2/sync/assets/blob/{}/{}", task.vault_id, task.hash))
             .header("Authorization", format!("Bearer {access_token}"))
             .send().await
             .map_err(|e| format!("Blob HEAD failed: {e}"))?;
@@ -984,7 +945,7 @@ impl TransferManager {
 
         while downloaded < total_size {
             let end = (downloaded + chunk_size - 1).min(total_size - 1);
-            let resp = client.get(format!("{base}/api/sync/assets/blob/{}/{}", task.vault_id, task.hash))
+            let resp = client.get(format!("{base}/api/v2/sync/assets/blob/{}/{}", task.vault_id, task.hash))
                 .header("Authorization", format!("Bearer {access_token}"))
                 .header("Range", format!("bytes={}-{}", downloaded, end))
                 .send().await

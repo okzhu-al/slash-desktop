@@ -1,7 +1,7 @@
 //! 统一同步状态持久化
 //!
 //! 方案 C：将 personal sync_state.json 和 team_sync_{id}.json 合并为
-//! unified_sync_state.json，每个文件维护三元组 (personal_hash, team_hash, local_snapshot)
+//! org-sync-state.json，每个文件维护三元组 (personal_hash, team_hash, local_snapshot)
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -96,7 +96,7 @@ pub fn expire_edit_session_if_idle(state: &mut UnifiedFileState, now: i64) {
 
 /// 获取统一 sync state 文件路径
 pub fn unified_state_path(vault_root: &Path) -> PathBuf {
-    vault_root.join(".slash").join("unified_sync_state.json")
+    vault_root.join(".slash").join("org-sync-state.json")
 }
 
 /// 加载统一同步状态（自动迁移旧格式）

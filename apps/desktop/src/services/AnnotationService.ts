@@ -1,3 +1,4 @@
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * AnnotationService — 段落级批注 API 封装
  * Phase 3.2③: 选中文本添加批注，支持回复和解决
@@ -47,7 +48,7 @@ class AnnotationServiceImpl {
 
         const params = new URLSearchParams({ vault_id: vaultId, file_path: filePath });
         if (fileId) params.set('file_id', fileId);
-        const resp = await fetch(`${base}/api/annotation/list?${params}`, { headers });
+        const resp = await vaultFetch(`${base}/api/v2/annotation/list?${params}`, { headers });
         if (!resp.ok) throw new Error(`Failed to list annotations: ${resp.status}`);
 
         const data = await resp.json();
@@ -68,7 +69,7 @@ class AnnotationServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/annotation`, {
+        const resp = await vaultFetch(`${base}/api/v2/annotation`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -93,7 +94,7 @@ class AnnotationServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/annotation/${annotationId}/resolve`, {
+        const resp = await vaultFetch(`${base}/api/v2/annotation/${annotationId}/resolve`, {
             method: 'POST',
             headers,
         });
@@ -106,7 +107,7 @@ class AnnotationServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/annotation/${annotationId}`, {
+        const resp = await vaultFetch(`${base}/api/v2/annotation/${annotationId}`, {
             method: 'DELETE',
             headers,
         });
@@ -124,7 +125,7 @@ class AnnotationServiceImpl {
 
         try {
             const params = new URLSearchParams({ vault_id: vaultId, since: String(since) });
-            const resp = await fetch(`${base}/api/annotation/activity?${params}`, { headers });
+            const resp = await vaultFetch(`${base}/api/v2/annotation/activity?${params}`, { headers });
             if (!resp.ok) return [];
             const data = await resp.json();
             return data.paths ?? [];

@@ -1,3 +1,4 @@
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * CollabService — 服务端协作事件游标 API
  *
@@ -64,8 +65,8 @@ class CollabServiceImpl {
         if (!auth) return 0;
 
         try {
-            const resp = await fetch(
-                `${auth.base}/api/collab/cursor?vault_id=${encodeURIComponent(vaultId)}`,
+            const resp = await vaultFetch(
+                `${auth.base}/api/v2/collab/cursor?vault_id=${encodeURIComponent(vaultId)}`,
                 { headers: auth.headers }
             );
             if (!resp.ok) return 0;
@@ -82,7 +83,7 @@ class CollabServiceImpl {
         if (!auth) return;
 
         try {
-            await fetch(`${auth.base}/api/collab/cursor`, {
+            await vaultFetch(`${auth.base}/api/v2/collab/cursor`, {
                 method: 'PUT',
                 headers: { ...auth.headers, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ vault_id: vaultId, consumed_seq: consumedSeq }),
@@ -103,13 +104,13 @@ class CollabServiceImpl {
                 vault_id: vaultId,
                 after_seq: String(afterSeq),
             });
-            const resp = await fetch(`${auth.base}/api/collab/events?${params}`, { headers: auth.headers });
+            const resp = await vaultFetch(`${auth.base}/api/v2/collab/events?${params}`, { headers: auth.headers });
             if (resp.status === 401) {
                 const refreshed = await syncService.refreshToken();
                 if (refreshed) {
                     const newHeaders = this.getHeaders();
                     if (newHeaders) {
-                        const retryResp = await fetch(`${auth.base}/api/collab/events?${params}`, { headers: newHeaders });
+                        const retryResp = await vaultFetch(`${auth.base}/api/v2/collab/events?${params}`, { headers: newHeaders });
                         if (retryResp.ok) return await retryResp.json();
                     }
                 }
@@ -134,7 +135,7 @@ class CollabServiceImpl {
         if (!auth) return;
 
         try {
-            const resp = await fetch(`${auth.base}/api/collab/read`, {
+            const resp = await vaultFetch(`${auth.base}/api/v2/collab/read`, {
                 method: 'PUT',
                 headers: { ...auth.headers, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -161,8 +162,8 @@ class CollabServiceImpl {
         if (!auth) return [];
 
         try {
-            const resp = await fetch(
-                `${auth.base}/api/collab/unread?vault_id=${encodeURIComponent(vaultId)}`,
+            const resp = await vaultFetch(
+                `${auth.base}/api/v2/collab/unread?vault_id=${encodeURIComponent(vaultId)}`,
                 { headers: auth.headers }
             );
             if (!resp.ok) return [];
@@ -181,7 +182,7 @@ class CollabServiceImpl {
         try {
             const params = new URLSearchParams({ vault_id: vaultId, file_path: filePath });
             if (fileId) params.set('file_id', fileId);
-            const resp = await fetch(`${auth.base}/api/collab/file_events?${params}`, { headers: auth.headers });
+            const resp = await vaultFetch(`${auth.base}/api/v2/collab/file_events?${params}`, { headers: auth.headers });
             if (!resp.ok) return [];
             const data = await resp.json();
             return data.events ?? [];
@@ -198,7 +199,7 @@ class CollabServiceImpl {
         try {
             const params = new URLSearchParams({ vault_id: vaultId, file_path: filePath });
             if (fileId) params.set('file_id', fileId);
-            const resp = await fetch(`${auth.base}/api/collab/status_events?${params}`, { headers: auth.headers });
+            const resp = await vaultFetch(`${auth.base}/api/v2/collab/status_events?${params}`, { headers: auth.headers });
             if (!resp.ok) return [];
             const data = await resp.json();
             return data.events || [];
@@ -212,7 +213,7 @@ class CollabServiceImpl {
         const auth = await this.getFreshAuth();
         if (!auth) throw new Error('Missing base URL or headers');
 
-        const resp = await fetch(`${auth.base}/api/collab/lock`, {
+        const resp = await vaultFetch(`${auth.base}/api/v2/collab/lock`, {
             method: 'POST',
             headers: { ...auth.headers, 'Content-Type': 'application/json' },
             body: JSON.stringify({ vault_id: vaultId, file_id: fileId }),
@@ -222,7 +223,7 @@ class CollabServiceImpl {
             const refreshed = await syncService.refreshToken();
             const newHeaders = refreshed ? this.getHeaders() : null;
             if (newHeaders) {
-                const retryResp = await fetch(`${auth.base}/api/collab/lock`, {
+                const retryResp = await vaultFetch(`${auth.base}/api/v2/collab/lock`, {
                     method: 'POST',
                     headers: { ...newHeaders, 'Content-Type': 'application/json' },
                     body: JSON.stringify({ vault_id: vaultId, file_id: fileId }),
@@ -252,7 +253,7 @@ class CollabServiceImpl {
         if (!auth) return;
 
         try {
-            await fetch(`${auth.base}/api/collab/unlock`, {
+            await vaultFetch(`${auth.base}/api/v2/collab/unlock`, {
                 method: 'POST',
                 headers: { ...auth.headers, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ vault_id: vaultId, file_id: fileId }),
@@ -267,7 +268,7 @@ class CollabServiceImpl {
 
         try {
             const params = new URLSearchParams({ vault_id: vaultId, file_id: fileId });
-            const resp = await fetch(`${auth.base}/api/collab/file_editor?${params}`, { headers: auth.headers });
+            const resp = await vaultFetch(`${auth.base}/api/v2/collab/file_editor?${params}`, { headers: auth.headers });
             if (!resp.ok) return false;
             const data = await resp.json();
             return data.is_editor ?? false;

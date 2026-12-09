@@ -1,3 +1,4 @@
+import { registerMigrationSave } from '@/core/vault/migration';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -267,6 +268,31 @@ export const useEditorContainer = ({
         onStateChange: (_newState) => {},
         onIdleReady: () => fetchAIData(),
     });
+
+    useEffect(() => registerMigrationSave(() => {
+        if (!hasUserEdited.current || effectiveReadOnlyRef.current || isDeletedRef.current) return;
+        const editor = editorRef.current;
+        const path = noteIdRef.current;
+        if (!editor || editor.isDestroyed || !path || isRenamingLocal.current) {
+            throw new Error(t('vault.save_unverified'));
+        }
+        const body = editor.storage.markdown.getMarkdown();
+        const metadata = matter(`---\n${frontmatterRef.current}\n---\n`).data;
+        cancelPendingSave();
+        const draft = { path, fileId, body, frontmatter: frontmatterRef.current };
+        return { draft, save: async () => {
+            await onSave(path, fileId, body, metadata, { allowRename: false });
+            const { readTextFile } = await import('@tauri-apps/plugin-fs');
+            const saved = matter(await readTextFile(path));
+            // The existing-frontmatter writer may keep a blank separator line;
+            // gray-matter may append a final newline. Compare every other character.
+            const matches = [body, body + '\n', '\n' + body, '\n' + body + '\n'].includes(saved.content);
+            if (!matches ||
+                (fileId && saved.data.slash_id !== fileId)) {
+                throw new Error(t('vault.save_unverified'));
+            }
+        } };
+    }), [cancelPendingSave, fileId, noteIdRef, onSave, t]);
 
     // ========== Effects ==========
     useEffect(() => {

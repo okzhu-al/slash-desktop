@@ -185,7 +185,7 @@ function PreviewModal({
             // 触发后台同步，让 server 状态与本地一致，同时生成最新快照
             const vaultPath = (window as any).__slashVaultPath;
             if (vaultPath && syncService.isConfigured()) {
-                syncService.syncVault(vaultPath).then(() => {
+                syncService.syncTeamVault(vaultPath).then(() => {
                     window.dispatchEvent(new CustomEvent('sync:completed'));
                 }).catch(() => {});
             }

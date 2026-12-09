@@ -20,49 +20,23 @@ pub struct TeamPathMappingsFile {
 }
 
 impl TeamPathMappingsFile {
-    pub fn load(path: &std::path::Path) -> Self {
-        if !path.exists() {
-            return Self::default();
-        }
-        let data = std::fs::read_to_string(path).unwrap_or_default();
-
-        // Try parsing as V2
-        if let Ok(v2) = serde_json::from_str::<Self>(&data) {
-            return v2;
-        }
-
-        // Try parsing as V1 and migrate
+    pub fn read(path: &std::path::Path) -> Result<Self, String> {
+        let data = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         #[derive(serde::Deserialize)]
-        struct OldFormat {
-            vault_id: String,
-            mappings: std::collections::HashMap<String, String>,
+        #[serde(untagged)]
+        enum Layout {
+            Teams(TeamPathMappingsFile),
+            Legacy {
+                vault_id: String,
+                mappings: std::collections::HashMap<String, String>,
+            },
         }
-
-        if let Ok(old) = serde_json::from_str::<OldFormat>(&data) {
-            let mut teams = std::collections::HashMap::new();
-            if !old.vault_id.is_empty() && !old.mappings.is_empty() {
-                teams.insert(old.vault_id, old.mappings);
-            }
-            let migrated = Self { teams };
-            migrated.save(path); // Update on disk immediately
-            return migrated;
-        }
-
-        Self::default()
-    }
-
-    pub fn save(&self, path: &std::path::Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp_path = path.with_extension("json.tmp");
-            if std::fs::write(&tmp_path, &json).is_ok() {
-                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&tmp_path) {
-                    let _ = f.sync_all(); // fsync to guarantee disk write
-                }
-                let _ = std::fs::rename(&tmp_path, path); // atomic rename
-            }
+        match serde_json::from_str::<Layout>(&data).map_err(|error| error.to_string())? {
+            Layout::Teams(file) => Ok(file),
+            Layout::Legacy { vault_id, mappings } if !vault_id.is_empty() => Ok(Self {
+                teams: [(vault_id, mappings)].into_iter().collect(),
+            }),
+            _ => Err("Missing historical team identity".into()),
         }
     }
 }

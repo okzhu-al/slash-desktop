@@ -42,6 +42,7 @@ pub const DOMAIN_DICTIONARY: &[(&str, &[&str])] = &[
         "经济",
         &[
             // Chinese
+            "货币政策",
             "货币",
             "财政",
             "市场",
@@ -698,18 +699,20 @@ pub fn normalize_domain(input: &str) -> Option<&'static str> {
         }
     }
 
-    // 2. Keyword match (case-insensitive)
+    // Prefer a specific phrase over a generic substring (e.g. 货币政策 over 政策).
+    // Dictionary order breaks ties between equally specific matches.
+    let mut best = None;
+    let mut longest = 0;
     for (domain, keywords) in DOMAIN_DICTIONARY {
         for keyword in *keywords {
-            // Case-insensitive match for English keywords
-            if input_lower.contains(&keyword.to_lowercase()) {
-                return Some(domain);
+            let length = keyword.chars().count();
+            if length > longest && input_lower.contains(&keyword.to_lowercase()) {
+                longest = length;
+                best = Some(*domain);
             }
         }
     }
-
-    // 3. No match
-    None
+    best
 }
 
 /// Get all domain names (for LLM prompt)

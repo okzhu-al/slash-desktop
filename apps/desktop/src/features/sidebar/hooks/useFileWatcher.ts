@@ -1,3 +1,4 @@
+import { organizationDestination } from '@/core/vault/serverRequests';
 /**
  * useFileWatcher — Tauri 文件监听与事件监听
  *
@@ -168,69 +169,9 @@ export function useFileWatcher({ repo, onNoteDeleted, onNoteRenamed: _onNoteRena
 
                                         deletedPaths.push(p);
 
-                                        const resolvePhysicalToTeamPaths = async (physicalUrl: string): Promise<string[]> => {
-                                            if (!physicalUrl.toLowerCase().startsWith(rootDirNorm.toLowerCase() + '/')) return [];
-                                            const relPath = physicalUrl.substring(rootDirNorm.length + 1);
-                                            const paths = [`__team__/${relPath}`];
-                                            
-                                            const reversePara: Record<string, string> = {
-                                                '01_Projects': '01_PROJECTS',
-                                                '02_Areas': '02_AREAS',
-                                                '03_Resources': '03_RESOURCE',
-                                                '04_Archives': '04_ARCHIVE',
-                                            };
-                                            
-                                            for (const [personal, team] of Object.entries(reversePara)) {
-                                                if (relPath === personal || relPath.startsWith(personal + '/')) {
-                                                    const sub = relPath === personal ? '' : relPath.slice(personal.length);
-                                                    paths.push(`__team__/${team}${sub}`);
-                                                }
-                                            }
-                                            
-                                            try {
-                                                const { readTextFile } = await import('@tauri-apps/plugin-fs');
-                                                let allMappings: Record<string, string> = {};
-
-                                                try {
-                                                    const data = await readTextFile(`${rootDirNorm}/.slash/team_directory_mappings.json`);
-                                                    const parsed = JSON.parse(data);
-                                                    for (const team of Object.values(parsed?.teams || {}) as Array<any>) {
-                                                        for (const mapping of Object.values(team?.directories || {}) as Array<any>) {
-                                                            if (mapping?.status !== 'active') continue;
-                                                            if (typeof mapping.local_path === 'string' && typeof mapping.remote_path === 'string') {
-                                                                allMappings[mapping.local_path] = mapping.remote_path;
-                                                            }
-                                                        }
-                                                    }
-                                                } catch { }
-
-                                                try {
-                                                    const data = await readTextFile(`${rootDirNorm}/.slash/team_path_mappings.json`);
-                                                    const parsed = JSON.parse(data);
-                                                    if (parsed.teams) {
-                                                        for (const teamId of Object.keys(parsed.teams)) {
-                                                            Object.assign(allMappings, parsed.teams[teamId]);
-                                                        }
-                                                    } else if (parsed.mappings) {
-                                                        Object.assign(allMappings, parsed.mappings as Record<string, string>);
-                                                    } else {
-                                                        Object.assign(allMappings, parsed as Record<string, string>);
-                                                    }
-                                                } catch { }
-                                                
-                                                const mappings = Object.entries(allMappings);
-                                                for (const [personal, team] of mappings) {
-                                                    if (relPath === personal || relPath.startsWith(personal + '/')) {
-                                                        const sub = relPath === personal ? '' : relPath.slice(personal.length);
-                                                        paths.push(`__team__/${team}${sub}`);
-                                                    }
-                                                }
-                                            } catch { } // ignore
-                                            
-                                            return paths;
-                                        };
-
-                                        const teamCandidates = await resolvePhysicalToTeamPaths(pNorm);
+                                        const teamCandidates = organizationDestination(repo.rootDir)
+                                            ? [`__team__/${relPath}`]
+                                            : [];
 
                                         const allTabs = tabsStore.tabs;
                                         for (const tab of allTabs) {

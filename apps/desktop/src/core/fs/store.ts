@@ -1,3 +1,4 @@
+import { organizationDestination } from '@/core/vault/serverRequests';
 import { create } from 'zustand';
 import { fileSystemService } from './FileSystemService';
 import { cacheService } from '@/core/cache/CacheService';
@@ -427,43 +428,11 @@ export const useFileSystemStore = create<FileSystemState>((set, get) => ({
             relPath = getRelativePath(path, rootPath).replace(/\\/g, '/');
         }
 
-        import('@tauri-apps/plugin-fs').then(async ({ readTextFile }) => {
-            const pathsToClear = new Set<string>();
-            pathsToClear.add(relPath);
-
-            if (rootPath) {
-                try {
-                    const raw = await readTextFile(`${rootPath}/.slash/team_path_mappings.json`);
-                    const data = JSON.parse(raw);
-                    
-                    let mappings: Record<string, string> = {};
-                    if (data.teams) {
-                        for (const teamId of Object.keys(data.teams)) {
-                            Object.assign(mappings, data.teams[teamId]);
-                        }
-                    } else if (data.mappings) {
-                        mappings = data.mappings as Record<string, string>;
-                    } else {
-                        mappings = data as Record<string, string>;
-                    }
-                    for (const [src, tgt] of Object.entries(mappings)) {
-                        const srcNorm = src.replace(/\\/g, '/');
-                        if (relPath === srcNorm) {
-                            pathsToClear.add(tgt);
-                        } else if (relPath.startsWith(srcNorm + '/')) {
-                            const sub = relPath.slice(srcNorm.length);
-                            pathsToClear.add(tgt + sub);
-                        }
-                    }
-                } catch { /* 映射文件可能不存在，忽略即可 */ }
-            }
-
-            import('@/stores/useCollabNotifyStore').then(({ useCollabNotifyStore }) => {
-                for (const p of pathsToClear) {
-                    useCollabNotifyStore.getState().clearUnreadForDeletedPath(p);
-                }
+        if (rootPath && organizationDestination(rootPath)) {
+            void import('@/stores/useCollabNotifyStore').then(({ useCollabNotifyStore }) => {
+                if (organizationDestination(rootPath)) useCollabNotifyStore.getState().clearUnreadForDeletedPath(relPath);
             });
-        }).catch(err => console.warn('[FileSystemStore] Failed to parse mappings for unread cleanup:', err));
+        }
     },
 
     renameNode: (oldPath: string, newPath: string) => {

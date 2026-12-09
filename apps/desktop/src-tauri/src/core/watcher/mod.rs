@@ -16,7 +16,8 @@ use crate::core::db::DbState;
 
 /// File watcher that monitors vault for external changes
 pub struct FileWatcher {
-    _debouncer: Debouncer<RecommendedWatcher>,
+    debouncer: Option<Debouncer<RecommendedWatcher>>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl FileWatcher {
@@ -46,13 +47,23 @@ impl FileWatcher {
 
         // Spawn event handler thread
         let vault_path_clone = canonical_path.clone();
-        thread::spawn(move || {
+        let thread = thread::spawn(move || {
             handle_events(rx, vault_path_clone, db_state, app_handle);
         });
 
         Ok(Self {
-            _debouncer: debouncer,
+            debouncer: Some(debouncer),
+            thread: Some(thread),
         })
+    }
+}
+
+impl Drop for FileWatcher {
+    fn drop(&mut self) {
+        drop(self.debouncer.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

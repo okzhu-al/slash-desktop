@@ -67,6 +67,12 @@ pub fn start_background_processor(
             // Wait for interval
             std::thread::sleep(Duration::from_secs(config.interval_secs));
 
+            let _work = crate::vault_open::WORK.blocking_read();
+            let active = app_handle.state::<crate::state::DbStateWrapper>();
+            if crate::vault_open::active_root(&active).ok().as_ref() != Some(&vault_path) {
+                return;
+            }
+
             // P3-1: 获取并发锁，防止与前台手动媒体索引同时写库/抢占侧车资源
             let lock = app_handle.try_state::<crate::MediaEmbeddingLock>();
             let _lock_guard = lock.as_ref().map(|l| l.0.blocking_lock());

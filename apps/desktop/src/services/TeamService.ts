@@ -1,7 +1,8 @@
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * TeamService — 团队管理 API 封装
  *
- * 对应 Server /api/team/* 端点（Phase 3 Step 1）
+ * 对应 Server /api/v2/team/* 端点（Phase 3 Step 1）
  */
 
 // ============================================================
@@ -57,6 +58,7 @@ export interface TeamScopeDir {
 }
 
 export interface TeamScopeResponse {
+    registered_dirs?: Array<{directory_id:string;directory_path:string}>;
     vault_id: string;
     scope_dirs: TeamScopeDir[];
     is_full_scope: boolean;
@@ -89,7 +91,7 @@ class TeamServiceImpl {
         body?: unknown,
         options?: { clearAuthOnForbidden?: boolean },
     ): Promise<T> {
-        const resp = await fetch(`${serverUrl}${path}`, {
+        const resp = await vaultFetch(`${serverUrl}${path}`, {
             method,
             headers: {
                 'Authorization': `Bearer ${token}`,
@@ -142,7 +144,7 @@ class TeamServiceImpl {
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;
         }
-        const resp = await fetch(`${serverUrl}/api/team/create`, {
+        const resp = await vaultFetch(`${serverUrl}/api/v2/team/create`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -164,7 +166,7 @@ class TeamServiceImpl {
         vaultId: string,
         expiresInHours = 72,
     ): Promise<TeamInviteResponse> {
-        return this.request(serverUrl, token, 'POST', '/api/team/invite', {
+        return this.request(serverUrl, token, 'POST', '/api/v2/team/invite', {
             vault_id: vaultId,
             expires_in_hours: expiresInHours,
         });
@@ -177,7 +179,7 @@ class TeamServiceImpl {
         vaultId: string,
         enabled: boolean
     ): Promise<{ ok: boolean; is_maintenance: boolean; maintenance_started_at?: number | null }> {
-        return this.request(serverUrl, token, 'POST', '/api/team/maintenance', {
+        return this.request(serverUrl, token, 'POST', '/api/v2/team/maintenance', {
             vault_id: vaultId,
             enabled,
         });
@@ -190,7 +192,7 @@ class TeamServiceImpl {
         vaultId: string,
     ): Promise<TeamSettingsResponse> {
         const params = new URLSearchParams({ vault_id: vaultId });
-        return this.request(serverUrl, token, 'GET', `/api/team/settings?${params}`);
+        return this.request(serverUrl, token, 'GET', `/api/v2/team/settings?${params}`);
     }
 
     /** 更新团队设置 (Admin only) */
@@ -200,7 +202,7 @@ class TeamServiceImpl {
         vaultId: string,
         maxSyncFileSizeMb: number,
     ): Promise<TeamSettingsResponse> {
-        return this.request(serverUrl, token, 'PUT', '/api/team/settings', {
+        return this.request(serverUrl, token, 'PUT', '/api/v2/team/settings', {
             vault_id: vaultId,
             max_sync_file_size_mb: maxSyncFileSizeMb,
         });
@@ -216,11 +218,16 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'GET',
-            `/api/team/members?vault_id=${encodeURIComponent(vaultId)}`,
+            `/api/v2/team/members?vault_id=${encodeURIComponent(vaultId)}`,
         );
     }
 
     /** 获取当前用户团队目录权限边界 */
+    async createDirectory(serverUrl: string, token: string, vaultId: string, path: string, id: string) {
+        return this.request(serverUrl, token, 'POST', '/api/v2/team/directories',
+            {vault_id:vaultId, directory_path:path, directory_id:id}, {clearAuthOnForbidden:false});
+    }
+
     async getMyScope(
         serverUrl: string,
         token: string,
@@ -230,7 +237,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'GET',
-            `/api/team/my-scope?vault_id=${encodeURIComponent(vaultId)}`,
+            `/api/v2/team/my-scope?vault_id=${encodeURIComponent(vaultId)}`,
         );
     }
 
@@ -246,7 +253,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'PUT',
-            `/api/team/members/${encodeURIComponent(targetUserId)}/role`,
+            `/api/v2/team/members/${encodeURIComponent(targetUserId)}/role`,
             { vault_id: vaultId, target_user_id: targetUserId, new_role: newRole },
         );
     }
@@ -262,7 +269,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'DELETE',
-            `/api/team/members/${encodeURIComponent(targetUserId)}?vault_id=${encodeURIComponent(vaultId)}`,
+            `/api/v2/team/members/${encodeURIComponent(targetUserId)}?vault_id=${encodeURIComponent(vaultId)}`,
         );
     }
 
@@ -282,7 +289,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'GET',
-            `/api/team/directories/permissions?${params}`,
+            `/api/v2/team/directories/permissions?${params}`,
         );
     }
 
@@ -301,7 +308,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'PUT',
-            '/api/team/directories/permissions',
+            '/api/v2/team/directories/permissions',
             {
                 vault_id: vaultId,
                 directory_id: directoryId,
@@ -327,7 +334,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'POST',
-            '/api/team/directories/rename',
+            '/api/v2/team/directories/rename',
             {
                 vault_id: vaultId,
                 directory_id: directoryId,
@@ -351,7 +358,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'POST',
-            '/api/auth/reset-password',
+            '/api/v2/auth/reset-password',
             { vault_id: vaultId, target_user_id: targetUserId, new_password: newPassword },
         );
     }
@@ -367,7 +374,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'POST',
-            '/api/auth/revoke-sessions',
+            '/api/v2/auth/revoke-sessions',
             { vault_id: vaultId, target_user_id: targetUserId },
         );
     }
@@ -388,7 +395,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'GET',
-            `/api/team/directories/files?${params}`,
+            `/api/v2/team/directories/files?${params}`,
         );
     }
 
@@ -408,7 +415,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'GET',
-            `/api/team/directories/files/trashed?${params}`,
+            `/api/v2/team/directories/files/trashed?${params}`,
         );
     }
 
@@ -424,7 +431,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'POST',
-            '/api/team/directories/files/restore',
+            '/api/v2/team/directories/files/restore',
             {
                 vault_id: vaultId,
                 trash_id: trashId,
@@ -444,7 +451,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'DELETE',
-            '/api/team/directories/files/trashed',
+            '/api/v2/team/directories/files/trashed',
             { vault_id: vaultId, trash_id: trashId },
         );
     }
@@ -462,7 +469,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'DELETE',
-            '/api/team/directories/permissions',
+            '/api/v2/team/directories/permissions',
             {
                 vault_id: vaultId,
                 directory_id: directoryId,
@@ -486,7 +493,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'POST',
-            '/api/team/migrate-identity',
+            '/api/v2/team/migrate-identity',
             {
                 old_user_id: oldUserId,
                 personal_vault_id: personalVaultId,
@@ -514,7 +521,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'GET',
-            `/api/team/directories/can-delete?${params}`,
+            `/api/v2/team/directories/can-delete?${params}`,
         );
     }
 
@@ -531,7 +538,7 @@ class TeamServiceImpl {
             serverUrl,
             token,
             'DELETE',
-            `/api/team/directories`,
+            `/api/v2/team/directories`,
             {
                 vault_id: vaultId,
                 directory_id: directoryId,
@@ -550,16 +557,18 @@ class TeamServiceImpl {
         destinationDir: string,
         fileId?: string | null,
         destinationDirectoryId?: string | null,
+        destinationName?: string,
     ): Promise<{ success: boolean; new_path: string }> {
         return this.request(
             serverUrl,
             token,
             'POST',
-            '/api/team/directories/files/move',
+            '/api/v2/team/directories/files/move',
             {
                 vault_id: vaultId,
                 file_id: fileId,
                 source_path: sourcePath,
+                destination_name: destinationName,
                 destination_directory_id: destinationDirectoryId,
                 destination_dir: destinationDir,
             },
@@ -574,15 +583,17 @@ class TeamServiceImpl {
         vaultId: string,
         filePath: string,
         manageMode?: boolean,
+        fileId?: string,
     ): Promise<{ success: boolean }> {
         return this.request(
             serverUrl,
             token,
             'DELETE',
-            '/api/team/directories/files',
+            '/api/v2/team/directories/files',
             {
                 vault_id: vaultId,
                 file_path: filePath,
+                file_id: fileId,
                 manage_mode: manageMode,
             },
         );
@@ -594,7 +605,7 @@ class TeamServiceImpl {
         token: string,
         data: { display_name?: string; current_password?: string; new_password?: string },
     ): Promise<{ id: string; username: string; display_name: string | null }> {
-        const resp = await fetch(`${serverUrl}/api/auth/me`, {
+        const resp = await vaultFetch(`${serverUrl}/api/v2/auth/me`, {
             method: 'PUT',
             headers: {
                 'Authorization': `Bearer ${token}`,
@@ -618,7 +629,7 @@ class TeamServiceImpl {
         vaultId: string,
     ): Promise<StorageStatsResponse> {
         const params = new URLSearchParams({ vault_id: vaultId });
-        return this.request(serverUrl, token, 'GET', `/api/team/storage/stats?${params}`);
+        return this.request(serverUrl, token, 'GET', `/api/v2/team/storage/stats?${params}`);
     }
 
     /** 清理预览 (Admin only) */
@@ -629,7 +640,7 @@ class TeamServiceImpl {
         target: CleanupTarget,
         olderThanDays?: number,
     ): Promise<CleanupResponse> {
-        return this.request(serverUrl, token, 'POST', '/api/team/storage/cleanup-preview', {
+        return this.request(serverUrl, token, 'POST', '/api/v2/team/storage/cleanup-preview', {
             vault_id: vaultId,
             target,
             older_than_days: olderThanDays,
@@ -644,7 +655,7 @@ class TeamServiceImpl {
         target: CleanupTarget,
         olderThanDays?: number,
     ): Promise<CleanupResponse> {
-        return this.request(serverUrl, token, 'POST', '/api/team/storage/cleanup', {
+        return this.request(serverUrl, token, 'POST', '/api/v2/team/storage/cleanup', {
             vault_id: vaultId,
             target,
             older_than_days: olderThanDays,

@@ -34,3 +34,6 @@ icon_locations = {
     os.path.basename(app_path): (180, 170),
     'Applications': (480, 170)
 }
+
+# Use the application's icon for the mounted installer volume.
+icon = os.path.join(app_path, 'Contents', 'Resources', 'icon.icns')

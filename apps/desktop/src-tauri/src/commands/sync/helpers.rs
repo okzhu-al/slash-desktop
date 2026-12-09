@@ -392,72 +392,28 @@ pub fn filter_oversized_assets(
     Some(filtered)
 }
 
-/// Helper to validate if a path is located inside the vault to prevent Path Traversal during synchronization
-fn normalize_path_to_string(path: &std::path::Path) -> String {
-    let mut s = path.to_string_lossy().to_string();
-    if s.starts_with(r#"\\?\"#) {
-        s = s[4..].to_string();
-    }
-    let mut s = s.replace('\\', "/");
-    if s.starts_with("//?/") {
-        s = s[4..].to_string();
-    }
-    #[cfg(windows)]
-    {
-        s = s.to_lowercase();
-    }
-    s
-}
-
-/// Helper to validate if a path is located inside the vault to prevent Path Traversal during synchronization
+/// Resolve the nearest existing ancestor so a new path uses the same physical
+/// directory boundary as an existing file on macOS and Windows.
 pub fn validate_path_in_vault(path: &std::path::Path, vault: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let abs_vault = vault.canonicalize().map_err(|e| format!("Invalid vault path: {}", e))?;
-    let abs_vault_norm = normalize_path_to_string(&abs_vault);
-
-    if path.exists() {
-        let abs_path = path.canonicalize().map_err(|e| format!("Invalid path: {}", e))?;
-        if !normalize_path_to_string(&abs_path).starts_with(&abs_vault_norm) {
-            return Err("Access denied: path is outside vault".to_string());
-        }
-        return Ok(abs_path);
+    use std::path::Component;
+    if path.components().any(|component| component == Component::ParentDir) {
+        return Err("Invalid relative path in vault".into());
     }
-
-    let mut ancestor = path;
-    while let Some(parent) = ancestor.parent() {
-        if parent.exists() {
-            let abs_parent = parent.canonicalize().map_err(|e| format!("Invalid parent path: {}", e))?;
-            if !normalize_path_to_string(&abs_parent).starts_with(&abs_vault_norm) {
-                return Err("Access denied: path traversal detected via parent".to_string());
+    let root = vault.canonicalize().map_err(|error| error.to_string())?;
+    let target = if path.is_absolute() { path.to_owned() } else { root.join(path) };
+    for ancestor in target.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let absolute = ancestor.canonicalize().map_err(|error| error.to_string())?;
+                if !absolute.starts_with(&root) {
+                    return Err("Path is outside the active vault".into());
+                }
+                let suffix = target.strip_prefix(ancestor).map_err(|error| error.to_string())?;
+                return Ok(if suffix.as_os_str().is_empty() { absolute } else { absolute.join(suffix) });
             }
-            break;
-        }
-        ancestor = parent;
-    }
-
-    let abs_path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        abs_vault.join(path)
-    };
-
-    let mut components = Vec::new();
-    for comp in abs_path.components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                components.pop();
-            }
-            std::path::Component::Normal(_) |
-            std::path::Component::RootDir |
-            std::path::Component::Prefix(_) => {
-                components.push(comp);
-            }
-            std::path::Component::CurDir => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
         }
     }
-    let cleaned_path: std::path::PathBuf = components.into_iter().collect();
-    if !normalize_path_to_string(&cleaned_path).starts_with(&abs_vault_norm) {
-        return Err("Access denied: path traversal detected".to_string());
-    }
-
-    Ok(cleaned_path)
+    Err("Missing vault directory".into())
 }

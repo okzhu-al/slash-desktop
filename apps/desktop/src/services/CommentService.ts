@@ -1,3 +1,4 @@
+import { vaultFetch } from '@/core/vault/serverRequests';
 /**
  * CommentService — 文档评论 API 封装
  * Phase 3.2②: 文档级评论的 CRUD 操作
@@ -49,7 +50,7 @@ class CommentServiceImpl {
         });
         if (fileId) params.set('file_id', fileId);
 
-        const resp = await fetch(`${base}/api/comment/list?${params}`, { headers });
+        const resp = await vaultFetch(`${base}/api/v2/comment/list?${params}`, { headers });
         if (!resp.ok) throw new Error(`Failed to list comments: ${resp.status}`);
 
         const data = await resp.json();
@@ -69,7 +70,7 @@ class CommentServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/comment`, {
+        const resp = await vaultFetch(`${base}/api/v2/comment`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -93,7 +94,7 @@ class CommentServiceImpl {
         const headers = this.getHeaders();
         if (!base || !headers) throw new Error('Sync not configured');
 
-        const resp = await fetch(`${base}/api/comment/${commentId}`, {
+        const resp = await vaultFetch(`${base}/api/v2/comment/${commentId}`, {
             method: 'DELETE',
             headers,
         });

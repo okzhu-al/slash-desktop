@@ -73,6 +73,9 @@ pub async fn sync_vault(
     editing_paths: Option<Vec<String>>,
     #[allow(unused_variables)] editor_name: Option<String>,
 ) -> Result<SyncResult, String> {
+    let _work = crate::vault_open::WORK.read().await;
+    let active = crate::vault_open::active_root(tauri::Manager::state::<crate::state::DbStateWrapper>(&app).inner())?;
+    if active != std::path::Path::new(&vault_path) { return Err("Vault session changed".into()); }
     let _guard = SyncingGuard::new(app.clone());
     let editing_set: std::collections::HashSet<String> =
         editing_paths.unwrap_or_default().into_iter().collect();
@@ -89,6 +92,7 @@ pub async fn sync_vault(
         use tauri::Manager;
         let session = app.state::<crate::state::SessionStateWrapper>();
         let mut s = session.0.lock().unwrap();
+        s.transfer_root = Some(root.clone());
         s.active_server_url = Some(server_url.clone());
         s.cached_access_token = Some(access_token.clone());
     }

@@ -19,9 +19,7 @@ export interface FileSystemActions {
     // Project folder selection (Kanban view)
     onSelectProjectFolder?: (item: FileSystemItem) => void;
     // Team directory management
-    onPromoteToTeam?: (item: FileSystemItem, targetParaDir: string) => void;
     teamDirectories?: Map<string, { vaultId: string; remotePath: string }>;
-    teamDirectoryOptions?: string[];
     teamTree?: TeamTreeNode[];
     teamRoots?: Set<string>;
     isMaintenanceMode?: boolean;

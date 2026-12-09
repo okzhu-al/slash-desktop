@@ -1,3 +1,4 @@
+import { organizationDirectory } from './organizationFiles';
 /**
  * TeamDirPanel — 团队空间目录管理面板
  *
@@ -25,7 +26,6 @@ import { syncService } from '@/services/SyncService';
 import { autoSyncManager } from '@/services/AutoSyncManager';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useFileSystemStore } from '@/core/fs/store';
-import { PARA_TEAM_TO_PERSONAL } from '@/features/sidebar/hooks/useTeamDirectoryMapping';
 import {
     teamService,
     type TeamMemberInfo,
@@ -96,77 +96,24 @@ export function TeamDirPanel({
         setter(next);
     };
 
-    const teamPathToLocalPath = (teamPath: string): string | null => {
-        const normalized = teamPath.replace(/\\/g, '/').replace(/\/$/, '');
-        for (const [teamPrefix, personalPrefix] of Object.entries(PARA_TEAM_TO_PERSONAL)) {
-            if (normalized === teamPrefix) return personalPrefix;
-            if (normalized.startsWith(`${teamPrefix}/`)) {
-                return `${personalPrefix}${normalized.slice(teamPrefix.length)}`;
-            }
-        }
-        return null;
-    };
-
-    const isActiveMappingForPath = async (
-        vaultRoot: string,
-        localPath: string,
-        remotePath: string,
-    ): Promise<boolean> => {
-        const { readTextFile } = await import('@tauri-apps/plugin-fs');
-        const localNorm = localPath.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-        const remoteNorm = remotePath.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-
-        try {
-            const raw = await readTextFile(`${vaultRoot}/.slash/team_directory_mappings.json`);
-            const data = JSON.parse(raw);
-            const directories = teamVaultId ? data?.teams?.[teamVaultId]?.directories : null;
-            if (directories && typeof directories === 'object') {
-                for (const mapping of Object.values(directories) as Array<any>) {
-                    if (mapping?.status !== 'active') continue;
-                    const mappedLocal = String(mapping.local_path || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-                    const mappedRemote = String(mapping.remote_path || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-                    if (mappedLocal === localNorm && mappedRemote === remoteNorm) return true;
-                }
-            }
-        } catch {
-            // Mapping files are optional.
-        }
-
-        try {
-            const raw = await readTextFile(`${vaultRoot}/.slash/team_path_mappings.json`);
-            const data = JSON.parse(raw);
-            const mappings = teamVaultId ? data?.teams?.[teamVaultId] : null;
-            if (mappings && typeof mappings === 'object') {
-                for (const [source, target] of Object.entries(mappings)) {
-                    const mappedLocal = String(source).replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-                    const mappedRemote = String(target).replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-                    if (mappedLocal === localNorm && mappedRemote === remoteNorm) return true;
-                }
-            }
-        } catch {
-            // Legacy mapping is optional.
-        }
-
-        return false;
-    };
-
     const shouldForceRecoverDirectory = async (trash: TrashedFileInfo): Promise<boolean> => {
         if (!trash.original_directory_id) return false;
         const vaultRoot = useFileSystemStore.getState().root?.path;
         if (!vaultRoot) return false;
         const parentRemote = trash.original_path.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
-        const localParent = teamPathToLocalPath(parentRemote);
+        const localParent = parentRemote;
         if (!localParent) return false;
 
         const { exists } = await import('@tauri-apps/plugin-fs');
         const occupied = await exists(`${vaultRoot.replace(/\/$/, '')}/${localParent}`).catch(() => false);
         if (!occupied) return false;
 
-        return !(await isActiveMappingForPath(vaultRoot, localParent, parentRemote));
+        const directory = await organizationDirectory(vaultRoot, parentRemote);
+        return directory.id !== trash.original_directory_id;
     };
 
     // 🛡️ BUG-E06: PARA 根目录（01_PROJECTS 等不含 /）回收站仅 Admin 可操作
-    const isParaRoot = !directoryPath.includes('/');
+    const isParaRoot = ['00_INBOX','01_PROJECTS','02_AREAS','03_RESOURCE','03_RESOURCES','04_ARCHIVE','04_ARCHIVES'].includes(directoryPath.toUpperCase());
     const canViewTrash = isParaRoot ? isAdmin : canManageDir;
 
     // ── 加载所有数据 ──
