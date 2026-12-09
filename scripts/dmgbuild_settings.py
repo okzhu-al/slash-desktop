@@ -13,8 +13,7 @@ symlinks = {'Applications': '/Applications'}
 # 卷名 (Finder 左边栏和挂载显示的名称)
 volume_name = 'Slash'
 
-# UDBZ 是 bzip2 压缩的 HFS+ 格式，能在保证精美外观的前提下，让下载体积最小化！
-format = 'UDBZ'
+format = "UDZO"
 
 # 初始 Finder 窗口绝对坐标与几何尺寸
 # 依照 tauri.conf.json 完美匹配，宽 660, 高 400
