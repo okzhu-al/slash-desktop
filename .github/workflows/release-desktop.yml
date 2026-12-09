@@ -2,8 +2,7 @@ name: Desktop Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [codex/rc5-macos-recovery]
 
 permissions:
   contents: write
@@ -15,17 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             platform: macos
             target: aarch64-apple-darwin
             rust-target: aarch64-apple-darwin
             bundle: dmg
-
-          - os: windows-2022
-            platform: windows
-            target: x86_64-pc-windows-msvc
-            rust-target: x86_64-pc-windows-msvc
-            bundle: nsis
 
     runs-on: ${{ matrix.os }}
     name: Build (${{ matrix.target }})
@@ -33,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: v0.2.0-rc.5
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -263,7 +258,7 @@ jobs:
           # 计算规范的 DMG 文件名（保持与原 Tauri 产物命名一字不差）
           # 在 GitHub Actions push Tag 时，github.ref_name 对应版本号（如 v0.1.1-beta.22）
           # 我们提取出纯版本号（去除 v 前缀）以完全还原规范命名
-          VERSION_NUM=$(echo "${{ github.ref_name }}" | sed 's/^v//')
+          VERSION_NUM=$(echo "v0.2.0-rc.5" | sed 's/^v//')
           TARGET_DMG="$DMG_DIR/Slash_${VERSION_NUM}_aarch64.dmg"
           
           echo "🎯 Target App Path: $APP_PATH"
@@ -303,14 +298,14 @@ jobs:
           # 动态重试机制，若 release 刚创建时遇到 API 延迟，循环重试 5 次
           echo "🚀 Creating release strictly and idempotently using GitHub CLI..."
           for i in {1..5}; do
-            gh release create "${{ github.ref_name }}" \
-              --title "Slash ${{ github.ref_name }}" \
+            gh release create "v0.2.0-rc.5" \
+              --title "Slash v0.2.0-rc.5" \
               --prerelease \
               --notes "Slash Premium Beta Release with beautified macOS installer and native online updates." \
               && break || echo "ℹ️ Release creation returned or already exists (attempt $i), checking existence..."
             
             # 验证 release 是否真的可见了
-            if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            if gh release view "v0.2.0-rc.5" >/dev/null 2>&1; then
               echo "✅ Release is visible now!"
               break
             fi
@@ -324,7 +319,7 @@ jobs:
             if [ -f "$file" ]; then
               echo "⬆️ Uploading asset: $file ..."
               for attempt in {1..5}; do
-                if gh release upload "${{ github.ref_name }}" "$file" --clobber; then
+                if gh release upload "v0.2.0-rc.5" "$file" --clobber; then
                   echo "✅ Uploaded successfully: $file"
                   break
                 else
