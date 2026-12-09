@@ -4,11 +4,11 @@
   "pub_date": "2026-12-09T08:14:14Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "__PENDING_SIGNATURE__",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVVRvd2crSFRKbms3QkVPOHozMmxPaCtmckRXMlo3NlNiL0Z3R29HYjcvMEdHMlJNY0xqU0ZoL3RObjQwa1RQbzBScGxFN1BpUzcvS0lrQTNrdEJEcFhXUG5Vd1pFcXdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODA1NzkyCWZpbGU6U2xhc2guYXBwLnRhci5negpBemN2em52U1lKUFh6cG02L2JnRWNXNTV3TUFxZTBZREpCU0lmQ2lMSkg1a2k1ZVNhR0RCZ0xGT2Fya3dGcXVkODcxd3JUOGtoUFRPUmY4WHpSYVdBUT09Cg==",
       "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.2.0-rc.5/Slash.app.tar.gz"
     },
     "windows-x86_64": {
-      "signature": "__PENDING_SIGNATURE__",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVVRvd2crSFRKbm8wdjVzcGFOdW5BT05GY0pNM0lOdElrMlVKcHdMUFRobEtLbEFHcUJuRXRSTzU3MnNqYWx6R05ZZFRGM0xQdWF2SHVyMkF6Qm5OMWNVQjlUeVV0K0FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODA0OTQ3CWZpbGU6U2xhc2hfMC4yLjAtcmMuNV94NjQtc2V0dXAuZXhlCmlmRVczb0FBK2tmbmlTZmJkUWt3OUVlZThJU0pOaS9LdmdiNUl2Vk5yUnN0OGJjRjNjemVzYXFSMjNCOUpvK2d4U2R6bE5weG9ERzFXMFB1b1ZBY0NnPT0K",
       "url": "https://github.com/okzhu-al/slash-desktop/releases/download/v0.2.0-rc.5/Slash_0.2.0-rc.5_x64-setup.exe"
     }
   }
