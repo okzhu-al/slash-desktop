@@ -1,0 +1,57 @@
+name: Verify signed Desktop 0.5.0 installer
+on:
+  push:
+    branches: [codex/notarize-desktop-050]
+permissions:
+  contents: write
+jobs:
+  notarize:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Verify Slash-Personal_0.5.0_aarch64.dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' repos/okzhu-al/slash-desktop/releases/assets/969892863 > Slash-Personal_0.5.0_aarch64.dmg
+          echo '00cdf41e3d7c0ba85cf75981da013122a992d0ebd95ed08bcc5f8a8f351ca8cd  Slash-Personal_0.5.0_aarch64.dmg' | shasum -a 256 -c -
+          codesign --verify --strict Slash-Personal_0.5.0_aarch64.dmg
+          codesign -dv --verbose=4 Slash-Personal_0.5.0_aarch64.dmg 2>&1 | grep -Fx TeamIdentifier=H83XQSDL83
+      - name: Submit Slash-Personal_0.5.0_aarch64.dmg to Apple
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit Slash-Personal_0.5.0_aarch64.dmg --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > result.json
+          cat result.json
+          if ! jq -e '.status=="Accepted"' result.json; then
+            xcrun notarytool log "$(jq -r .id result.json)" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" | jq '.issues'
+            exit 1
+          fi
+      - name: Verify Slash-Team_0.5.0_aarch64.dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' repos/okzhu-al/slash-desktop/releases/assets/969892852 > Slash-Team_0.5.0_aarch64.dmg
+          echo '7d6dce1ef4eb73e81e16652dc1b04dfcfb62494329cbbdf66abe7875431374be  Slash-Team_0.5.0_aarch64.dmg' | shasum -a 256 -c -
+          codesign --verify --strict Slash-Team_0.5.0_aarch64.dmg
+          codesign -dv --verbose=4 Slash-Team_0.5.0_aarch64.dmg 2>&1 | grep -Fx TeamIdentifier=H83XQSDL83
+      - name: Submit Slash-Team_0.5.0_aarch64.dmg to Apple
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit Slash-Team_0.5.0_aarch64.dmg --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > result.json
+          cat result.json
+          if ! jq -e '.status=="Accepted"' result.json; then
+            xcrun notarytool log "$(jq -r .id result.json)" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" | jq '.issues'
+            exit 1
+          fi
+      - name: Tag the unchanged distribution main commit for manual installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/okzhu-al/slash-desktop/git/ref/heads/main --jq .object.sha)" = 624b56cc448a31497bbbf9e1edb7a2358c8d0676
+          gh api -X POST repos/okzhu-al/slash-desktop/git/refs -f ref=refs/tags/v0.5.0 -f sha=624b56cc448a31497bbbf9e1edb7a2358c8d0676
