@@ -1,0 +1,37 @@
+name: Verify signed Desktop 0.6.0 installer
+on:
+  push:
+    branches: [codex/notarize-desktop-060]
+permissions:
+  contents: write
+jobs:
+  notarize:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Verify draft installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' repos/okzhu-al/slash-desktop/releases/assets/978413550 > Slash.dmg
+          echo 'ea056df96119e07151d72fbd10d3e253dfe211e18f0fe951f272b3eb829c42e9  Slash.dmg' | shasum -a 256 -c -
+          codesign --verify --strict Slash.dmg
+          codesign -dv --verbose=4 Slash.dmg 2>&1 | grep -Fx TeamIdentifier=H83XQSDL83
+      - name: Submit to Apple
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit Slash.dmg --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > result.json
+          cat result.json
+          if ! jq -e '.status=="Accepted"' result.json; then
+            xcrun notarytool log "$(jq -r .id result.json)" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" | jq '.issues'
+            exit 1
+          fi
+      - name: Tag the unchanged distribution main commit for manual installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/okzhu-al/slash-desktop/git/ref/heads/main --jq .object.sha)" = 624b56cc448a31497bbbf9e1edb7a2358c8d0676
+          gh api -X POST repos/okzhu-al/slash-desktop/git/refs -f ref=refs/tags/v0.6.0 -f sha=624b56cc448a31497bbbf9e1edb7a2358c8d0676
